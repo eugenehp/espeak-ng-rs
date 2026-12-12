@@ -221,7 +221,23 @@ pub fn process_markup_with_marks(input: &str) -> (Vec<Segment>, Vec<Mark>) {
 /// [`process_markup_with_marks`] with the `--ssml-break` percentage
 /// (`espeakSSML_BREAK_MUL`) that scales every `<break time=…>`.
 pub fn process_markup_opts(input: &str, break_mul: u32) -> (Vec<Segment>, Vec<Mark>) {
+    let (segments, marks, _map) = process_markup_with_map(input, break_mul);
+    (segments, marks)
+}
+
+/// Like [`process_markup_opts`], plus a per-char source map: entry *k* of the
+/// returned `Vec<usize>` is the byte offset in `input` of char *k* of the
+/// concatenated segment texts, so timing/span work on the stripped text can
+/// be reported against the original SSML. Chars inserted by the walker
+/// (entity decodings map to the `&…;`, `<sub alias>`/`<phoneme ph>` text to
+/// the tag, spelling markers to the char they surround) map to the source
+/// position that produced them.
+pub fn process_markup_with_map(
+    input: &str,
+    break_mul: u32,
+) -> (Vec<Segment>, Vec<Mark>, Vec<usize>) {
     let chars: Vec<char> = input.chars().collect();
+    let offs: Vec<usize> = input.char_indices().map(|(i, _)| i).collect();
     let n = chars.len();
     let mut w = Walker {
         break_mul,
@@ -231,6 +247,7 @@ pub fn process_markup_opts(input: &str, break_mul: u32) -> (Vec<Segment>, Vec<Ma
 
     while i < n {
         let Some(&c) = chars.get(i) else { break };
+        w.src = offs.get(i).copied().unwrap_or(input.len());
 
         // ---- markup tag ------------------------------------------------
         if c == '<' {
@@ -266,7 +283,8 @@ pub fn process_markup_opts(input: &str, break_mul: u32) -> (Vec<Segment>, Vec<Ma
     }
 
     let marks = std::mem::take(&mut w.marks);
-    (w.finish(), marks)
+    let (segments, map) = w.finish_mapped();
+    (segments, marks, map)
 }
 
 /// The fragment as C's `ReadClause` splits it into clauses: each a list of
@@ -293,9 +311,11 @@ pub fn process_markup_clauses(
         ..Walker::default()
     };
     w.voice_lang = Some((base.to_string(), resolve));
+    let offs: Vec<usize> = input.char_indices().map(|(i, _)| i).collect();
     let mut i = 0;
     while i < n {
         let Some(&c) = chars.get(i) else { break };
+        w.src = offs.get(i).copied().unwrap_or(input.len());
         if c == '<' {
             if starts_with(&chars, i, "<!--") {
                 i = find_seq(&chars, i + 4, "-->").map(|p| p + 3).unwrap_or(n);
@@ -344,11 +364,19 @@ enum SayAsKind {
     Other,
 }
 
-
 /// Mutable state for one pass over an SSML fragment.
 struct Walker<'a> {
     segments: Vec<Segment>,
     cur: String,
+    /// Byte offset in the source fragment of the char currently being
+    /// emitted (set by the scanning loops before each `emit_char`/tag), and
+    /// the per-char source map being built alongside `cur`/`segments`: entry
+    /// *k* is the source byte offset of output char *k* of the stripped text.
+    /// Inserted chars (say-as/spell markers, alias text, embedded commands)
+    /// map to the source position that produced them.
+    src: usize,
+    cur_map: Vec<usize>,
+    map: Vec<usize>,
     /// `<mark>` reference points collected during the pass.
     marks: Vec<Mark>,
     /// Effective language for each open `<voice>` element (innermost last).
@@ -406,6 +434,9 @@ impl Default for Walker<'_> {
         Walker {
             segments: Vec::new(),
             cur: String::new(),
+            src: 0,
+            cur_map: Vec::new(),
+            map: Vec::new(),
             marks: Vec::new(),
             voice_stack: Vec::new(),
             voice_changed: Vec::new(),
@@ -448,8 +479,23 @@ impl Walker<'_> {
             + self.cur.chars().count()
     }
 
+    /// Push one char onto the current run, recording its source offset.
+    fn pch(&mut self, c: char) {
+        self.cur.push(c);
+        self.cur_map.push(self.src);
+    }
+
+    /// [`pch`](Walker::pch) for a string (alias/`ph` text, command digits):
+    /// every char maps to the current source position.
+    fn pstr(&mut self, s: &str) {
+        for c in s.chars() {
+            self.pch(c);
+        }
+    }
+
     fn flush(&mut self) {
         self.dot_before_tag = None;
+        self.map.extend(std::mem::take(&mut self.cur_map));
         if !self.cur.is_empty() {
             let text = std::mem::take(&mut self.cur);
             let lang = self.current_lang();
@@ -464,15 +510,15 @@ impl Walker<'_> {
     /// `\x01<value><letter>`, C's embedded command.
     fn push_embedded(&mut self, value: u32, letter: char) {
         if self.suppress_depth == 0 {
-            self.cur.push(crate::translate::CTRL_EMBEDDED);
-            self.cur.push_str(&value.to_string());
-            self.cur.push(letter);
+            self.pch(crate::translate::CTRL_EMBEDDED);
+            self.pstr(&value.to_string());
+            self.pch(letter);
         }
     }
 
     fn close_sayas_word(&mut self) {
         if self.sayas_open {
-            self.cur.push(SAYAS_END);
+            self.pch(SAYAS_END);
             self.sayas_open = false;
         }
     }
@@ -486,9 +532,15 @@ impl Walker<'_> {
         self.clause_ends.push((self.segments.len(), tonic));
     }
 
-    fn finish(mut self) -> Vec<Segment> {
+    fn finish(self) -> Vec<Segment> {
+        self.finish_mapped().0
+    }
+
+    /// Like [`finish`](Walker::finish), plus the per-char source map of the
+    /// concatenated segment texts.
+    fn finish_mapped(mut self) -> (Vec<Segment>, Vec<usize>) {
         self.flush();
-        self.segments
+        (self.segments, self.map)
     }
 
     fn emit_char(&mut self, c: char) {
@@ -509,23 +561,23 @@ impl Walker<'_> {
             let digit_mode = !matches!(mode, '2' | '3' | '4' | 'K');
             if c.is_whitespace() || digit_mode && !c.is_ascii_digit() {
                 self.close_sayas_word();
-                self.cur.push(c);
+                self.pch(c);
             } else {
                 if !self.sayas_open {
-                    self.cur.push(SAYAS_START);
-                    self.cur.push(mode);
+                    self.pch(SAYAS_START);
+                    self.pch(mode);
                     self.sayas_open = true;
                 }
-                self.cur.push(c);
+                self.pch(c);
             }
             return;
         }
         if self.spell_depth > 0 && !c.is_whitespace() {
-            self.cur.push(' ');
-            self.cur.push(c);
-            self.cur.push(' ');
+            self.pch(' ');
+            self.pch(c);
+            self.pch(' ');
         } else {
-            self.cur.push(c);
+            self.pch(c);
         }
     }
 
@@ -543,9 +595,9 @@ impl Walker<'_> {
             (self.prosody.2, next.2, 'P'),
         ] {
             if cur != new {
-                self.cur.push(crate::translate::CTRL_EMBEDDED);
-                self.cur.push_str(&new.max(0).to_string());
-                self.cur.push(letter);
+                self.pch(crate::translate::CTRL_EMBEDDED);
+                self.pstr(&new.max(0).to_string());
+                self.pch(letter);
             }
         }
         self.prosody = next;
@@ -558,7 +610,7 @@ impl Walker<'_> {
     fn emit_break_ms(&mut self, ms: u32) {
         self.push_break_cmd(ms, false);
         if self.suppress_depth == 0 {
-            self.cur.push(SSML_BREAK);
+            self.pch(SSML_BREAK);
         }
         self.end_clause(true);
     }
@@ -571,12 +623,12 @@ impl Walker<'_> {
         if self.suppress_depth != 0 {
             return;
         }
-        self.cur.push(crate::translate::CTRL_EMBEDDED);
+        self.pch(crate::translate::CTRL_EMBEDDED);
         if exact {
-            self.cur.push('+');
+            self.pch('+');
         }
-        self.cur.push_str(&ms.to_string());
-        self.cur.push(BREAK_LETTER);
+        self.pstr(&ms.to_string());
+        self.pch(BREAK_LETTER);
     }
 
     /// Silence without a clause boundary: C turns a `<break strength>` weaker
@@ -631,7 +683,7 @@ impl Walker<'_> {
         } else {
             self.push_break_cmd(ms, exact);
             if self.suppress_depth == 0 {
-                self.cur.push(SSML_BREAK);
+                self.pch(SSML_BREAK);
             }
             self.end_clause(false);
         }
@@ -640,7 +692,11 @@ impl Walker<'_> {
     fn apply_tag(&mut self, inner: &str) {
         if self.dot_before_tag.is_none() {
             let kept = self.cur.trim_end().len();
-            if self.cur.get(..kept).is_some_and(|t| t.ends_with('.') && !t.ends_with("..")) {
+            if self
+                .cur
+                .get(..kept)
+                .is_some_and(|t| t.ends_with('.') && !t.ends_with(".."))
+            {
                 self.dot_before_tag = Some(kept - 1);
             }
         }
@@ -697,7 +753,10 @@ impl Walker<'_> {
                     self.emphasis = prev;
                     self.push_embedded(prev, 'F');
                 } else {
-                    let level = match get_attr(attrs, "level").map(|l| l.trim().to_ascii_lowercase()).as_deref() {
+                    let level = match get_attr(attrs, "level")
+                        .map(|l| l.trim().to_ascii_lowercase())
+                        .as_deref()
+                    {
                         Some("none") => 1,
                         Some("reduced") => 2,
                         Some("strong") => 4,
@@ -747,11 +806,14 @@ impl Walker<'_> {
                     // nothing; a gender, age or variant does.)
                     let changed = match &self.voice_lang {
                         Some((base, resolve)) => {
-                            let key = |l: Option<&str>| l.map_or_else(|| base.clone(), |l| resolve(l));
+                            let key =
+                                |l: Option<&str>| l.map_or_else(|| base.clone(), |l| resolve(l));
                             key(lang.as_deref()) != key(self.current_lang().as_deref())
                         }
                         None => lang != self.current_lang(),
-                    } || ["gender", "age", "variant"].iter().any(|a| get_attr(attrs, a).is_some());
+                    } || ["gender", "age", "variant"]
+                        .iter()
+                        .any(|a| get_attr(attrs, a).is_some());
                     if changed {
                         self.end_clause(false);
                     }
@@ -768,11 +830,13 @@ impl Walker<'_> {
             }
             // `<speak xml:lang=…>` sets the document's voice, as a `<voice>` does.
             "speak" if !self_close => {
-                if let Some(lang) = get_attr(attrs, "xml:lang").or_else(|| get_attr(attrs, "lang")) {
+                if let Some(lang) = get_attr(attrs, "xml:lang").or_else(|| get_attr(attrs, "lang"))
+                {
                     let lang = Some(lang.to_ascii_lowercase());
                     let changed = match &self.voice_lang {
                         Some((base, resolve)) => {
-                            let key = |l: Option<&str>| l.map_or_else(|| base.clone(), |l| resolve(l));
+                            let key =
+                                |l: Option<&str>| l.map_or_else(|| base.clone(), |l| resolve(l));
                             key(lang.as_deref()) != key(self.current_lang().as_deref())
                         }
                         None => lang != self.current_lang(),
@@ -797,7 +861,9 @@ impl Walker<'_> {
                     // C's `mnem_interpret_as`: only these change the reading
                     // (`ReadClause` writes `\x01<mode>Y`); any other value is
                     // read as plain text.
-                    let ia = get_attr(attrs, "interpret-as").unwrap_or_default().to_ascii_lowercase();
+                    let ia = get_attr(attrs, "interpret-as")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
                     let detail = get_attr(attrs, "detail")
                         .and_then(|d| d.trim().parse::<u32>().ok())
                         .unwrap_or(0);
@@ -814,7 +880,9 @@ impl Walker<'_> {
                             "tts:digits" if detail <= 1 => Some('D'),
                             // `SAYAS_DIGITS + n`: groups of `n` digits, written
                             // as the letter `a` + n.
-                            "tts:digits" => Some(char::from(b'a' + u8::try_from(detail.min(15)).unwrap_or(15))),
+                            "tts:digits" => Some(char::from(
+                                b'a' + u8::try_from(detail.min(15)).unwrap_or(15),
+                            )),
                             _ => None,
                         }
                     };
@@ -837,9 +905,9 @@ impl Walker<'_> {
                 } else if !self_close {
                     match get_attr(attrs, "alias") {
                         Some(alias) => {
-                            self.cur.push(' ');
-                            self.cur.push_str(&alias);
-                            self.cur.push(' ');
+                            self.pch(' ');
+                            self.pstr(&alias);
+                            self.pch(' ');
                             self.sub_stack.push(true);
                             self.suppress_depth += 1;
                         }
@@ -862,9 +930,9 @@ impl Walker<'_> {
                     match get_attr(attrs, "ph").filter(|p| !p.is_empty()) {
                         Some(ph) => {
                             if self.suppress_depth == 0 {
-                                self.cur.push_str("[[");
-                                self.cur.push_str(&ph);
-                                self.cur.push_str("]]");
+                                self.pstr("[[");
+                                self.pstr(&ph);
+                                self.pstr("]]");
                             }
                             if !self_close {
                                 self.phoneme_stack.push(true);
@@ -1071,7 +1139,10 @@ mod tests {
         // HTML `<br>` is C's HTML_BREAK — a colon, 300 ms.
         assert_eq!(show(&strip_markup("a<br/>b")), "a{300}|b");
         // (`<emphasis>` is C's embedded `F` command, its level.)
-        assert_eq!(strip_markup("a <emphasis>b</emphasis> c"), "a \u{1}3Fb\u{1}0F c");
+        assert_eq!(
+            strip_markup("a <emphasis>b</emphasis> c"),
+            "a \u{1}3Fb\u{1}0F c"
+        );
         assert_eq!(strip_markup("<speak>hi</speak>"), "hi");
         assert_eq!(strip_markup("x <foo bar='1'>y</foo> z"), "x y z");
     }
@@ -1151,7 +1222,6 @@ mod tests {
         assert!(document_prosody("hello").is_none());
         assert!(document_prosody(r#"<prosody pitch="200Hz">x</prosody>"#).is_none());
     }
-
 
     #[test]
     fn sub_replaces_with_alias() {
@@ -1239,7 +1309,10 @@ mod tests {
             show(&strip_markup("a<break strength=\"x-weak\"/>b")),
             "a{1}{70}b"
         );
-        assert_eq!(show(&strip_markup("a<break strength=\"none\"/>b")), "a{0}{0}b");
+        assert_eq!(
+            show(&strip_markup("a<break strength=\"none\"/>b")),
+            "a{0}{0}b"
+        );
         // An unknown strength is C's `weak`, and `time` wins over `strength`.
         assert_eq!(
             show(&strip_markup("a<break strength=\"huh\"/>b")),
