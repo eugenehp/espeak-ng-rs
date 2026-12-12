@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the format formerly shipped as a local patch in `rust-tts-wrapper`).
 - Sentence events now carry their clause's source position (their first
   word's offset) instead of `0`.
+- Word source spans come from the translator's per-token tracking, so a
+  token that expands to several spoken code-words (numbers like `3.14`,
+  abbreviations like `U.S.A.`) shares its span across its words instead of
+  shifting every following word — with the legacy scan pairing kept as a
+  fallback when the tracked alignment is incomplete.
+- SSML/sound-icon splicing now reports **measured** word and sentence
+  timings, offset through the splice, with spans mapped back to byte
+  offsets in the original SSML source; `<mark>` events are anchored to
+  the measured word boundaries of their run instead of being interpolated
+  over the utterance. `--word-events` therefore also works with `-m`.
 
 ### Fixed
 

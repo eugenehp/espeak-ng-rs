@@ -13,6 +13,10 @@ fn have_data() -> bool {
 
 /// Run the CLI with --stdout --word-events; return (stderr records, stdout wav bytes).
 fn run_word_events(text: &str) -> (Vec<(u64, usize)>, Vec<u8>) {
+    run_word_events_args(text, &[])
+}
+
+fn run_word_events_args(text: &str, extra: &[&str]) -> (Vec<(u64, usize)>, Vec<u8>) {
     let out = Command::new(env!("CARGO_BIN_EXE_espeak_cli"))
         .args([
             "--path=espeak-ng-data",
@@ -23,6 +27,7 @@ fn run_word_events(text: &str) -> (Vec<(u64, usize)>, Vec<u8>) {
             "-b",
             "1",
         ])
+        .args(extra)
         .arg("--stdin")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -108,6 +113,25 @@ fn word_events_absent_without_the_flag() {
     assert!(
         !stderr.contains("espeak-word-v1"),
         "no records without --word-events: {stderr:?}"
+    );
+}
+
+#[test]
+fn word_events_with_markup_use_ssml_source_offsets() {
+    if !have_data() {
+        eprintln!("[SKIP] no en data");
+        return;
+    }
+    // Measured through the splice now: offsets are byte offsets in the SSML
+    // source, so they land on the words inside the tags.
+    let text = "<speak>hello world</speak>";
+    let (records, _wav) = run_word_events_args(text, &["-m"]);
+    assert_eq!(records.len(), 2, "{records:?}");
+    assert_eq!(records[0].1, text.find("hello").unwrap());
+    assert_eq!(records[1].1, text.find("world").unwrap());
+    assert!(
+        records[1].0 > records[0].0,
+        "measured, ordered: {records:?}"
     );
 }
 

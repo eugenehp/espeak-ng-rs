@@ -262,10 +262,11 @@ fn run() -> std::io::Result<()> {
         }
     }
 
-    // `--word-events` (plain text only — SSML splicing drops word timing, as
-    // before): synthesize through the event path and report each word start
-    // on stderr before the WAV goes out, so stdout stays pure WAV.
-    let (pcm, rate) = if cli.word_events && !cli.markup {
+    // `--word-events`: synthesize through the event path and report each
+    // word start on stderr before the WAV goes out, so stdout stays pure
+    // WAV.  With `-m` the timings are measured through the splice and the
+    // offsets are byte offsets in the SSML source.
+    let (pcm, rate) = if cli.word_events {
         let (pcm, rate, events) = engine
             .synth_with_events(&text)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
@@ -1134,9 +1135,9 @@ fn resolved_data_dir(path_arg: Option<&Path>) -> PathBuf {
 /// `rust-tts-wrapper` eSpeak engine consumes, formerly shipped there as a
 /// local patch.  The next record's time is the previous word's end; library
 /// users should prefer `synth_with_word_events`, which also carries the
-/// word text, its length, and sample-accurate timings.  Plain text only:
-/// with `--markup` the spliced audio has no word timing and no records are
-/// emitted.
+/// word text, its length, and sample-accurate timings.  With `--markup`
+/// the records still carry measured timings, and the offsets are byte
+/// offsets in the original SSML source.
 fn emit_word_events(events: &[espeak_ng::engine::SynthEvent]) {
     use espeak_ng::engine::EventKind;
 
@@ -1588,8 +1589,8 @@ Speech (WAV only; playback not implemented)
   --stdout         WAV to stdout
   --split[=<min>]  Split -w output into <name>_01, _02, … at the first sentence
                    boundary past every <min> minutes (default 30)
-  --word-events    Emit plain-text word starts as versioned records on stderr:
-                   espeak-word-v1<TAB>audio-ms<TAB>source-byte-offset (not with -m)
+  --word-events    Emit word starts as versioned records on stderr:
+                   espeak-word-v1<TAB>audio-ms<TAB>source-byte-offset
   -s -p -P -a      Speed, pitch, pitch range, amplitude (same ranges as upstream)
   -g <n>           Word gap, in units of 10 ms
   -z               No pause at the end of the text

@@ -230,6 +230,127 @@ fn synth_with_word_events_gives_boundaries() {
 }
 
 #[test]
+fn expansions_keep_their_token_span() {
+    let Some(e) = engine("en") else { return };
+    // Tracked alignment (was index-pairing against a text scan, which
+    // drifted on every one of these):
+    // - "3.14" speaks "three point one four" as one code-word group; the
+    //   next word must still land on "pies", not on the "14" digits.
+    // - "U.S.A." speaks as one token; "is"/"big" must keep their marks.
+    // - "hundred"'s codes ride in the following token's tracked range
+    //   (repeat-plus-skip), which the alignment detects and falls back.
+    for (text, want_offsets) in [
+        ("3.14 pies", vec![0, 5]),
+        ("the U.S.A. is big", vec![0, 4, 11, 14]),
+        (
+            "one hundred and twenty three tulips",
+            vec![0, 4, 12, 16, 23, 29],
+        ),
+    ] {
+        let (_pcm, _rate, events) = e.synth_with_events(text).expect("synth");
+        let words: Vec<&espeak_ng::SynthEvent> = events
+            .iter()
+            .filter(|ev| matches!(ev.kind, EventKind::Word(_)))
+            .collect();
+        let offsets: Vec<usize> = words.iter().map(|w| w.text_position).collect();
+        assert_eq!(offsets, want_offsets, "{text:?}: {events:?}");
+        for w in &words {
+            assert!(
+                w.word_text(text).is_some(),
+                "span must slice the input: {text:?} {w:?}"
+            );
+        }
+    }
+    // The decimal's span is the whole token, not a digit fragment.
+    let (_pcm, _rate, events) = e.synth_with_events("3.14 pies").expect("synth");
+    let first = events
+        .iter()
+        .find(|ev| matches!(ev.kind, EventKind::Word(_)))
+        .expect("word");
+    assert_eq!(first.word_text("3.14 pies"), Some("3.14"));
+}
+
+#[test]
+fn ssml_word_timing_is_measured_through_the_splice() {
+    let dir = Path::new("espeak-ng-data");
+    if !dir.join("phontab").exists() {
+        eprintln!("[SKIP] no local espeak-ng-data");
+        return;
+    }
+    let mut e = EspeakNg::builder()
+        .voice("en")
+        .data_dir(dir)
+        .build()
+        .expect("engine");
+    e.set_markup(true);
+
+    // A <mark> between two words: measured at the following word's onset
+    // (not interpolated over the utterance), and reported against the
+    // original SSML source offsets.
+    let text = "<speak>hello <mark name=\"x\"/>world</speak>";
+    let (pcm, _rate, events) = e.synth_with_events(text).expect("synth");
+    assert_eq!(
+        pcm,
+        e.synth(text).expect("synth").0,
+        "event-path audio must equal synth()"
+    );
+    let words: Vec<&espeak_ng::SynthEvent> = events
+        .iter()
+        .filter(|ev| matches!(ev.kind, EventKind::Word(_)))
+        .collect();
+    assert_eq!(words.len(), 2, "{events:?}");
+    assert_eq!(words[0].word_text(text), Some("hello"));
+    assert_eq!(words[0].text_position, text.find("hello").unwrap());
+    assert_eq!(words[1].word_text(text), Some("world"));
+    assert_eq!(words[1].text_position, text.find("world").unwrap());
+    let mark = events
+        .iter()
+        .find(|ev| matches!(ev.kind, EventKind::Mark(_)))
+        .expect("mark event");
+    assert_eq!(mark.kind, EventKind::Mark("x".to_string()));
+    assert_eq!(
+        mark.sample, words[1].sample,
+        "mark measured at world's onset: {events:?}"
+    );
+    assert_eq!(mark.text_position, text.find("world").unwrap());
+
+    // Boundary-shaped view over SSML: same measured words, original spans.
+    let (_pcm, _rate, wevents) = e.synth_with_word_events(text).expect("synth");
+    assert_eq!(
+        wevents
+            .iter()
+            .map(|w| (w.text.as_str(), w.byte_offset))
+            .collect::<Vec<_>>(),
+        vec![
+            ("hello", text.find("hello").unwrap()),
+            ("world", text.find("world").unwrap()),
+        ]
+    );
+
+    // A <break> inside SSML: the following word's onset includes the break
+    // silence, and its sentence opens there.
+    let text2 = "<speak>one<break time=\"500ms\"/>two three</speak>";
+    let (_pcm, _rate, events2) = e.synth_with_events(text2).expect("synth");
+    let words2: Vec<&espeak_ng::SynthEvent> = events2
+        .iter()
+        .filter(|ev| matches!(ev.kind, EventKind::Word(_)))
+        .collect();
+    assert_eq!(words2.len(), 3, "{events2:?}");
+    assert_eq!(words2[1].word_text(text2), Some("two"));
+    assert!(
+        words2[1].audio_position_ms >= 500,
+        "break silence precedes 'two': {events2:?}"
+    );
+    let sentence2 = events2
+        .iter()
+        .filter(|ev| ev.kind == EventKind::Sentence)
+        .last()
+        .expect("second sentence");
+    assert_eq!(sentence2.text_position, text2.find("two").unwrap());
+    assert_eq!(sentence2.sample, words2[1].sample);
+}
+
+#[test]
 fn word_audio_positions_are_monotonic() {
     let Some(e) = engine("en") else { return };
     let (_pcm, _rate, events) = e.synth_with_events("one two three four").expect("synth");
