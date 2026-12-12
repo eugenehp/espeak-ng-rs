@@ -1002,8 +1002,19 @@ impl Synthesizer {
                     );
                     output_i16.extend(std::iter::repeat(0i16).take(n));
                     let start = flushed + output_i16.len();
-                    sentence_marks.push(start);
-                    word_marks.push(start);
+                    // Only a clause that is actually followed by speech opens
+                    // a new sentence/word.  A trailing clause boundary (the
+                    // final `.`/`?` of the utterance) must not invent a word
+                    // starting in the end-of-utterance silence — C emits no
+                    // `espeakEVENT_WORD` there, and consumers pairing events
+                    // with source words would read it as a phantom last word.
+                    let followed_by_speech = annotated.get(ann_ix + 1..).map_or(false, |rest| {
+                        rest.iter().any(|a| matches!(a, AnnCode::Phoneme(_)))
+                    });
+                    if followed_by_speech {
+                        sentence_marks.push(start);
+                        word_marks.push(start);
+                    }
                     // A clause is complete: stream it now rather than holding
                     // the whole utterance in memory.  The echo post-pass rings
                     // across clause boundaries, so a voice with echo is never

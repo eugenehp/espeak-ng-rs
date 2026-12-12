@@ -226,17 +226,94 @@ pub enum Gender {
 
 /// An event fired during synthesis, mirroring `espeak_EVENT` from `speak_lib.h`.
 ///
-/// In the C library these are delivered via a callback.  In Rust they are
+/// In the C library these are delivered via the callback registered with
+/// `espeak_SetSynthCallback` (`speech.c`), as blocks of audio followed by an
+/// event list terminated by `espeakEVENT_LIST_TERMINATED`.  In Rust they are
 /// returned as a `Vec<SynthEvent>` alongside the PCM samples from
-/// [`EspeakNg::synth`].
-#[derive(Debug, Clone)]
+/// [`EspeakNg::synth_with_events`], delivered per chunk from
+/// [`EspeakNg::synth_streaming_with_events`], or on the final chunk by
+/// [`AsyncSynth`](crate::async_synth::AsyncSynth) / `tokio_synth` — the
+/// same stream everywhere.
+///
+/// Field-for-field this mirrors C's `espeak_EVENT`:
+///
+/// | C field | Here |
+/// |---|---|
+/// | `type` | [`kind`](SynthEvent::kind) |
+/// | `text_position` | [`text_position`](SynthEvent::text_position) — source **byte** offset |
+/// | `length` | [`length`](SynthEvent::length) — source word length in **bytes** (`Word` only, else 0) |
+/// | `audio_position` | [`audio_position_ms`](SynthEvent::audio_position_ms) |
+/// | `sample` | [`sample`](SynthEvent::sample) — sample offset in the returned PCM |
+/// | `id.number` / `id.name` | the [`EventKind::Word`] index / [`EventKind::Mark`] payload |
+///
+/// C counts `text_position`/`length` in characters; this port counts bytes,
+/// which is what a Rust caller needs to slice the `&str` it passed in
+/// (`text[event.text_position..event.text_position + event.length]`).  For
+/// ASCII the two coincide.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SynthEvent {
     /// The type of event.
     pub kind: EventKind,
-    /// Character offset in the input text where this event originates.
+    /// Byte offset in the input text where this event originates (`0` for the
+    /// first `Sentence`, `text.len()` for `End`/`MsgTerminated`).
     pub text_position: usize,
-    /// Time offset within the generated audio in milliseconds.
+    /// Length in **bytes** of the source word this event speaks (`Word`
+    /// events only; `0` for every other kind — as in C, where a zero
+    /// `length` marks a non-word event).
+    pub length: usize,
+    /// Sample offset within the generated (post-processed) audio.
+    pub sample: usize,
+    /// Time offset within the generated audio in milliseconds, derived from
+    /// [`sample`](SynthEvent::sample) at the output sample rate.
     pub audio_position_ms: u32,
+}
+
+impl SynthEvent {
+    /// The source word this event speaks, sliced out of `text` — `Some` only
+    /// for a [`EventKind::Word`] event whose claimed span lies inside `text`.
+    pub fn word_text<'a>(&self, text: &'a str) -> Option<&'a str> {
+        if matches!(self.kind, EventKind::Word(_)) && self.length > 0 {
+            text.get(self.text_position..self.text_position + self.length)
+        } else {
+            None
+        }
+    }
+
+    /// Milliseconds per sample at `rate` — the conversion behind
+    /// [`audio_position_ms`](SynthEvent::audio_position_ms).
+    fn ms_at(sample: usize, rate: u32) -> u32 {
+        (sample as u64 * 1000 / u64::from(rate.max(1))) as u32
+    }
+}
+
+/// One spoken word with its source span and audio timing — the word-boundary
+/// view of the [`SynthEvent`] stream (compare the boundary callbacks in
+/// `rust-tts-wrapper` / C's `espeakEVENT_WORD` consumers).
+///
+/// Returned by [`EspeakNg::synth_with_word_events`].  Produced from the same
+/// events as [`EspeakNg::synth_with_events`], so the two never disagree: the
+/// end of word *n* is the start of word *n+1* (or, for the last word, the
+/// `End` event — which includes the trailing pause, so treat the last word's
+/// end as "utterance end", not "word end").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WordEvent {
+    /// The spoken word, sliced from the input text.
+    pub text: String,
+    /// Index of the word within the utterance (the [`EventKind::Word`] payload).
+    pub index: u32,
+    /// Byte offset of the word in the input text.
+    pub byte_offset: usize,
+    /// Length of the word in bytes.
+    pub byte_len: usize,
+    /// First sample of the word in the returned PCM.
+    pub start_sample: usize,
+    /// First sample after the word (the next word's start, or the end of the
+    /// audio for the last word).
+    pub end_sample: usize,
+    /// [`start_sample`](WordEvent::start_sample) in milliseconds.
+    pub start_ms: u32,
+    /// [`end_sample`](WordEvent::end_sample) in milliseconds.
+    pub end_ms: u32,
 }
 
 /// The kind of a [`SynthEvent`], mirroring `espeak_EVENT_TYPE`.
@@ -772,16 +849,24 @@ impl EspeakNg {
     /// the equivalent of `espeak_ng_Synthesize()` with an `espeak_SetSynthCallback`
     /// registered, providing word/sentence timing alongside the PCM.
     ///
-    /// For the plain-text path this yields a `Sentence` event, one
-    /// [`EventKind::Word`] per spoken word (with its start time in the audio and a
-    /// best-effort source `text_position`), and `End`/`MsgTerminated`.  When
-    /// sound icons or SSML markup are present the runs are spliced, so only
-    /// message-level events are produced.
+    /// For the plain-text path this yields a `Sentence` event per clause, one
+    /// [`EventKind::Word`] per spoken word (with its start time in the audio,
+    /// its source span, and its sample offset), and `End`/`MsgTerminated`.
+    /// A trailing clause boundary (the final `.`) opens no sentence and no
+    /// phantom word in the end-of-utterance silence.  When sound icons or
+    /// SSML markup are present the runs are spliced, so only message-level
+    /// events (plus SSML `<mark>`s) are produced.
     ///
     /// # Note on `text_position`
-    /// The audio timing is exact; the source char offset is derived by scanning
+    /// The audio timing is exact; the source byte offset is derived by scanning
     /// the input for word starts and pairing by index, so it can drift where a
-    /// source token expands to several spoken words (numbers, abbreviations).
+    /// source token expands to several spoken code-words (some numbers,
+    /// abbreviations, multi-word dictionary entries).  Consumers that need
+    /// certainty (the C `sourceix` pairing) should validate the span against
+    /// the text — [`SynthEvent::word_text`] returns `None` outside one.
+    ///
+    /// For boundary-shaped timings (word text + start/end) see
+    /// [`synth_with_word_events`](Self::synth_with_word_events).
     pub fn synth_with_events(&self, text: &str) -> Result<(PcmBuffer, u32, Vec<SynthEvent>)> {
         let rate = self.sample_rate();
         let ms = |s: usize| (s as u64 * 1000 / rate.max(1) as u64) as u32;
@@ -805,6 +890,8 @@ impl EspeakNg {
                     events.push(SynthEvent {
                         kind: EventKind::Mark(m.name),
                         text_position: m.position,
+                        length: 0,
+                        sample: (at as usize * rate as usize) / 1000,
                         audio_position_ms: at,
                     });
                 }
@@ -812,6 +899,8 @@ impl EspeakNg {
             events.push(SynthEvent {
                 kind: EventKind::MsgTerminated,
                 text_position: text.len(),
+                length: 0,
+                sample: samples.len(),
                 audio_position_ms: end_ms,
             });
             return Ok((samples, rate, events));
@@ -833,19 +922,63 @@ impl EspeakNg {
         };
         // Marks were recorded against the pre-scaling buffer; the final length
         // is already in post-fx samples.
-        let mark_ms = |s: usize| ms((s as f64 * time_scale) as usize);
+        let mark_sample = |s: usize| (s as f64 * time_scale) as usize;
         let word_offsets = word_char_offsets(text);
-        let end_ms = ms(samples.len());
+        let end_sample = samples.len();
 
         let events = build_events(
             text,
             &word_offsets,
             &word_marks,
             &sentence_marks,
-            mark_ms,
-            end_ms,
+            mark_sample,
+            end_sample,
+            rate,
         );
         Ok((samples, rate, events))
+    }
+
+    /// Synthesize text and return one [`WordEvent`] per spoken word — word
+    /// text, source span, and start/end timing in both samples and
+    /// milliseconds — alongside the PCM.
+    ///
+    /// This is the boundary-shaped view of [`synth_with_events`](Self::synth_with_events)
+    /// (the same events, grouped): what a consumer highlighting words as they
+    /// are spoken needs, without re-deriving spans and ends itself.  The
+    /// stream has no word events (hence an empty `Vec`) on the sound-icon /
+    /// SSML-markup path, where splicing reorders the audio; for plain text
+    /// every spoken word is present, in audio order.
+    ///
+    /// The last word's `end_*` is the end of the audio (trailing pause
+    /// included), matching the `End` event.
+    ///
+    /// # Errors
+    /// Same as [`synth`](Self::synth).
+    pub fn synth_with_word_events(&self, text: &str) -> Result<(PcmBuffer, u32, Vec<WordEvent>)> {
+        let (samples, rate, events) = self.synth_with_events(text)?;
+        let total = samples.len();
+        let words: Vec<&SynthEvent> = events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Word(_)))
+            .collect();
+        let mut out = Vec::with_capacity(words.len());
+        for (i, ev) in words.iter().enumerate() {
+            let EventKind::Word(index) = ev.kind else {
+                continue;
+            };
+            let end_sample = words.get(i + 1).map_or(total, |next| next.sample);
+            out.push(WordEvent {
+                text: ev.word_text(text).unwrap_or("").to_string(),
+                index,
+                byte_offset: ev.text_position,
+                byte_len: ev.length,
+                start_sample: ev.sample,
+                end_sample,
+                start_ms: ev.audio_position_ms,
+                end_ms: SynthEvent::ms_at(end_sample, rate),
+            });
+        }
+        Ok((samples, rate, out))
     }
 
     /// Choose the seed for the unvoiced-noise generator
@@ -902,7 +1035,6 @@ impl EspeakNg {
         F: FnMut(&[i16], bool, &[SynthEvent]) -> bool,
     {
         let rate = self.sample_rate();
-        let ms = |s: usize| (s as u64 * 1000 / rate.max(1) as u64) as u32;
         let post_fx = (self.post_tempo - 1.0).abs() > 1e-3 || (self.post_pitch - 1.0).abs() > 1e-3;
 
         // The same cases `synth_streaming` can't split, plus anything needing
@@ -946,15 +1078,16 @@ impl EspeakNg {
             return Ok(rate);
         }
 
-        let end_ms = ms(emitted + tail.len());
+        let end_sample = emitted + tail.len();
         let word_offsets = word_char_offsets(text);
         let events = build_events(
             text,
             &word_offsets,
             &word_marks,
             &sentence_marks,
-            ms,
-            end_ms,
+            |s: usize| s,
+            end_sample,
+            rate,
         );
         callback(&tail, true, &events);
         Ok(rate)
@@ -1312,55 +1445,77 @@ fn variant_scaled_pitch(base_hz: u32, variant: &crate::voices::VariantParams) ->
     }
 }
 
-/// Byte offsets of each word start in `text` — a word being a maximal run of
-/// alphanumeric/apostrophe characters.  Used to give `EventKind::Word` events a
-/// best-effort source `text_position` (paired with spoken words by index).
+/// Length in bytes of the word starting at `offset` (the same
+/// alphanumeric/apostrophe run [`word_char_offsets`] detected), or `0` when
+/// `offset` is at/past the end — C's `length` for a word whose source span
+/// ran out (`text_position == text.len()`, e.g. the trailing pause).
+fn word_byte_len(text: &str, offset: usize) -> usize {
+    text.get(offset..).map_or(0, |rest| {
+        rest.char_indices()
+            .take_while(|(_, c)| c.is_alphanumeric() || *c == '\'')
+            .map(|(i, c)| i + c.len_utf8())
+            .last()
+            .unwrap_or(0)
+    })
+}
+
 /// Assemble the `Sentence` / `Word` / `End` / `MsgTerminated` event list from
-/// the sample offsets recorded during synthesis.
+/// the sample offsets recorded during synthesis.  `mark_sample` maps a
+/// recorded (pre-post-fx) sample offset to one in the returned audio.
 fn build_events(
     text: &str,
     word_offsets: &[usize],
     word_marks: &[usize],
     sentence_marks: &[usize],
-    mark_ms: impl Fn(usize) -> u32,
-    end_ms: u32,
+    mark_sample: impl Fn(usize) -> usize,
+    end_sample: usize,
+    rate: u32,
 ) -> Vec<SynthEvent> {
+    let ev = |kind, text_position, length, sample| SynthEvent {
+        kind,
+        text_position,
+        length,
+        sample,
+        audio_position_ms: SynthEvent::ms_at(sample, rate),
+    };
     let mut events = Vec::with_capacity(word_marks.len() + sentence_marks.len() + 3);
     // Sentence 0 begins at the start; each later clause boundary opens another.
-    events.push(SynthEvent {
-        kind: EventKind::Sentence,
-        text_position: 0,
-        audio_position_ms: 0,
-    });
+    events.push(ev(EventKind::Sentence, 0, 0, 0));
     for &start in sentence_marks {
-        events.push(SynthEvent {
-            kind: EventKind::Sentence,
-            text_position: 0,
-            audio_position_ms: mark_ms(start),
-        });
+        let sample = mark_sample(start);
+        // A sentence's source position is its clause's first word (C:
+        // `DoMarker(espeakEVENT_SENTENCE, sourceix, …)` at the clause start):
+        // the first spoken word at or after the sentence's sample.
+        let first_word = word_marks
+            .iter()
+            .position(|&w| mark_sample(w) >= sample)
+            .and_then(|wi| word_offsets.get(wi).copied());
+        let Some(text_position) = first_word else {
+            // A clause mark with no following word (only the trailing pause
+            // can produce one now) opens no sentence.
+            continue;
+        };
+        events.push(ev(EventKind::Sentence, text_position, 0, sample));
     }
     for (i, &start) in word_marks.iter().enumerate() {
-        events.push(SynthEvent {
-            kind: EventKind::Word(i as u32),
-            text_position: word_offsets.get(i).copied().unwrap_or(text.len()),
-            audio_position_ms: mark_ms(start),
-        });
+        let text_position = word_offsets.get(i).copied().unwrap_or(text.len());
+        events.push(ev(
+            EventKind::Word(i as u32),
+            text_position,
+            word_byte_len(text, text_position),
+            mark_sample(start),
+        ));
     }
     // Keep events in audio order (Sentence markers interleaved with words).
-    events.sort_by_key(|e| e.audio_position_ms);
-    events.push(SynthEvent {
-        kind: EventKind::End,
-        text_position: text.len(),
-        audio_position_ms: end_ms,
-    });
-    events.push(SynthEvent {
-        kind: EventKind::MsgTerminated,
-        text_position: text.len(),
-        audio_position_ms: end_ms,
-    });
+    events.sort_by_key(|e| e.sample);
+    events.push(ev(EventKind::End, text.len(), 0, end_sample));
+    events.push(ev(EventKind::MsgTerminated, text.len(), 0, end_sample));
     events
 }
 
+/// Byte offsets of each word start in `text` — a word being a maximal run of
+/// alphanumeric/apostrophe characters.  Used to give `EventKind::Word` events a
+/// best-effort source `text_position` (paired with spoken words by index).
 fn word_char_offsets(text: &str) -> Vec<usize> {
     let mut offsets = Vec::new();
     let mut in_word = false;

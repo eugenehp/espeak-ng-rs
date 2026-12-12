@@ -116,6 +116,120 @@ fn multi_clause_emits_multiple_sentence_events() {
 }
 
 #[test]
+fn trailing_period_opens_no_phantom_word_or_sentence() {
+    let Some(e) = engine("en") else { return };
+    // The final clause boundary must not invent a word (or sentence) starting
+    // in the end-of-utterance silence at `text.len()` — C emits no
+    // `espeakEVENT_WORD` there, and consumers pairing events with source
+    // words would read a phantom last word.
+    let (pcm, rate, events) = e.synth_with_events("I have 42 cats.").expect("synth");
+    let words: Vec<_> = events
+        .iter()
+        .filter(|ev| matches!(ev.kind, EventKind::Word(_)))
+        .collect();
+    assert_eq!(words.len(), 4, "four spoken words: {events:?}");
+    assert!(
+        words
+            .iter()
+            .all(|w| w.text_position < "I have 42 cats.".len()),
+        "no word at end of text: {words:?}"
+    );
+    let sentences: Vec<_> = events
+        .iter()
+        .filter(|ev| ev.kind == EventKind::Sentence)
+        .collect();
+    assert_eq!(sentences.len(), 1, "one sentence: {events:?}");
+    let total_ms = pcm.len() as u32 * 1000 / rate;
+    assert!(words.iter().all(|w| w.audio_position_ms < total_ms));
+}
+
+#[test]
+fn sentence_events_carry_their_clause_text_position() {
+    let Some(e) = engine("en") else { return };
+    let (_pcm, _rate, events) = e
+        .synth_with_events("Hello there. How are you?")
+        .expect("synth");
+    let positions: Vec<usize> = events
+        .iter()
+        .filter(|ev| ev.kind == EventKind::Sentence)
+        .map(|ev| ev.text_position)
+        .collect();
+    // Sentence 2 starts at "How" (byte 13), not at 0 again.
+    assert_eq!(positions, vec![0, 13], "sentence positions: {events:?}");
+}
+
+#[test]
+fn word_events_carry_length_sample_and_source_slice() {
+    let Some(e) = engine("en") else { return };
+    // Non-ASCII: positions/lengths are byte offsets, so the span slices
+    // the `&str` the caller passed in (`world` at byte 6, length 5).
+    let text = "Hélo world";
+    let (pcm, rate, events) = e.synth_with_events(text).expect("synth");
+    let words: Vec<_> = events
+        .iter()
+        .filter(|ev| matches!(ev.kind, EventKind::Word(_)))
+        .collect();
+    assert_eq!(words.len(), 2, "{events:?}");
+    assert_eq!(words[0].word_text(text), Some("Hélo"));
+    assert_eq!(words[0].length, "Hélo".len());
+    assert_eq!(words[1].word_text(text), Some("world"));
+    assert_eq!((words[1].text_position, words[1].length), (6, 5));
+    // `sample` addresses the returned PCM; `audio_position_ms` derives from it.
+    let total_ms = pcm.len() as u32 * 1000 / rate;
+    for w in &words {
+        assert!(w.sample <= pcm.len(), "sample out of range: {w:?}");
+        assert_eq!(
+            w.audio_position_ms,
+            w.sample as u32 * 1000 / rate,
+            "ms must derive from sample: {w:?}"
+        );
+        assert!(w.audio_position_ms < total_ms);
+    }
+    // Non-word events carry no length (C: `length == 0` off WORD rows).
+    assert!(
+        events
+            .iter()
+            .filter(|ev| !matches!(ev.kind, EventKind::Word(_)))
+            .all(|ev| ev.length == 0),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn synth_with_word_events_gives_boundaries() {
+    let Some(e) = engine("en") else { return };
+    let (pcm, rate, words) = e.synth_with_word_events("hello world").expect("synth");
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert_eq!(words[0].text, "hello");
+    assert_eq!(words[1].text, "world");
+    assert_eq!((words[0].index, words[1].index), (0, 1));
+    assert_eq!((words[0].byte_offset, words[0].byte_len), (0, 5));
+    assert_eq!((words[1].byte_offset, words[1].byte_len), (6, 5));
+    assert_eq!(words[0].start_sample, 0);
+    assert!(words[1].start_sample > 0);
+    // Each word ends where the next begins; the last ends at the audio end.
+    assert_eq!(words[0].end_sample, words[1].start_sample);
+    assert_eq!(words[1].end_sample, pcm.len());
+    assert_eq!(words[0].end_ms, words[1].start_ms);
+    assert_eq!(
+        words[1].end_ms,
+        pcm.len() as u32 * 1000 / rate,
+        "last end is the utterance end (trailing pause included)"
+    );
+    // Agrees with the event stream it is derived from.
+    let (_pcm2, _rate2, events) = e.synth_with_events("hello world").expect("synth");
+    let event_words: Vec<_> = events
+        .iter()
+        .filter(|ev| matches!(ev.kind, EventKind::Word(_)))
+        .collect();
+    assert_eq!(event_words.len(), words.len());
+    for (ev, w) in event_words.iter().zip(&words) {
+        assert_eq!(ev.sample, w.start_sample, "{ev:?} vs {w:?}");
+        assert_eq!(ev.audio_position_ms, w.start_ms, "{ev:?} vs {w:?}");
+    }
+}
+
+#[test]
 fn word_audio_positions_are_monotonic() {
     let Some(e) = engine("en") else { return };
     let (_pcm, _rate, events) = e.synth_with_events("one two three four").expect("synth");

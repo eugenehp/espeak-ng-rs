@@ -210,7 +210,7 @@ pub use soundicon::{SoundIcon, SoundIconTable};
 /// Re-exported from [`engine`] for convenience.
 pub use engine::{
     Builder, EspeakNg, EventKind, Gender, OutputMode, Parameter, SynthEvent, TextToPhonemesOptions,
-    VoiceSpec, VoiceSpecBuilder,
+    VoiceSpec, VoiceSpecBuilder, WordEvent,
 };
 
 // ---------------------------------------------------------------------------

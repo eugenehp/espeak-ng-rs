@@ -57,6 +57,31 @@ pub async fn synth(engine: Arc<EspeakNg>, text: impl Into<String>) -> Result<(Pc
     }
 }
 
+/// Synthesize `text` without blocking the async executor, returning the
+/// utterance's [`SynthEvent`]s (word/sentence timings) alongside the PCM —
+/// the async form of [`EspeakNg::synth_with_events`].
+///
+/// ```no_run
+/// # use std::sync::Arc;
+/// # use espeak_ng::EspeakNg;
+/// # async fn demo() -> Result<(), espeak_ng::Error> {
+/// let engine = Arc::new(EspeakNg::new("en")?);
+/// let (pcm, rate, events) = espeak_ng::tokio_synth::synth_with_events(engine, "hello world").await?;
+/// # let _ = (pcm, rate, events);
+/// # Ok(())
+/// # }
+/// ```
+pub async fn synth_with_events(
+    engine: Arc<EspeakNg>,
+    text: impl Into<String>,
+) -> Result<(PcmBuffer, u32, Vec<SynthEvent>)> {
+    let text = text.into();
+    match tokio::task::spawn_blocking(move || engine.synth_with_events(&text)).await {
+        Ok(result) => result,
+        Err(_) => Ok((Vec::new(), 0, Vec::new())),
+    }
+}
+
 /// Synthesize `text`, streaming each clause's audio through the returned
 /// receiver as soon as it is rendered.
 ///

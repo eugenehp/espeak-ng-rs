@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Word events, C-shaped, in the library and the CLI.** `SynthEvent` gains
+  C `espeak_EVENT`'s `length` (source word length in bytes, `Word` events
+  only) and `sample` (sample offset in the returned PCM), plus
+  `SynthEvent::word_text` to slice the spoken word out of the input.
+  `EspeakNg::synth_with_word_events` returns one `WordEvent` per spoken word
+  (text, source span, start/end in samples and ms) — the boundary view
+  consumers highlighting speech need — and `tokio_synth::synth_with_events`
+  awaits the full event stream. The CLI gains `--word-events`: plain-text
+  word starts as `espeak-word-v1` records on stderr with the WAV on stdout
+  (the format formerly shipped as a local patch in `rust-tts-wrapper`).
+- Sentence events now carry their clause's source position (their first
+  word's offset) instead of `0`.
+
+### Fixed
+
+- A trailing clause boundary (the final `.`/`?`) no longer emits a phantom
+  `Sentence` + `Word` event pair starting in the end-of-utterance silence
+  at `text.len()`; the synthesizer's word/sentence marks are only recorded
+  when speech actually follows the boundary. Audio is unchanged.
+
 ### Changed
 
 - **SSML is read as C reads it.** `--ipa -m` and `-x -m` print a line per C
