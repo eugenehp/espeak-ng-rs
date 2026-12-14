@@ -612,6 +612,18 @@ impl EspeakNg {
         translator.text_to_ipa_with_terminator(text)
     }
 
+    /// Translate text to IPA clause by clause, with how each clause ended.
+    ///
+    /// Rust form of calling upstream's `espeak_TextToPhonemesWithTerminator`
+    /// until the text runs out.
+    /// See [`crate::translate::Translator::text_to_ipa_clauses`].
+    pub fn text_to_phoneme_clauses(
+        &self,
+        text: &str,
+    ) -> Result<Vec<crate::translate::PhonemeClause>> {
+        self.make_translator()?.text_to_ipa_clauses(text)
+    }
+
     /// Translate text to IPA with configurable output formatting.
     ///
     /// Stress marks are retained in all modes. Use [`TextToPhonemesOptions::default`]

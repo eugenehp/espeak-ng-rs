@@ -334,6 +334,71 @@ bitflags::bitflags! {
     }
 }
 
+impl ClauseFlags {
+    /// `CLAUSE_NONE`: the clause was broken off without punctuation.
+    pub const NONE: Self = Self::from_bits_retain(0x0000_4000);
+    /// `CLAUSE_PARAGRAPH`.
+    pub const PARAGRAPH: Self = Self::from_bits_retain(70 | 0x0008_0000);
+    /// `CLAUSE_EOF`: the text ran out.
+    pub const EOF: Self = Self::from_bits_retain(40 | 0x0008_0000 | 0x0001_0000);
+    /// `CLAUSE_PERIOD`.
+    pub const PERIOD: Self = Self::from_bits_retain(40 | 0x0008_0000);
+    /// `CLAUSE_COMMA`.
+    pub const COMMA: Self = Self::from_bits_retain(20 | 0x1000 | 0x0004_0000);
+    /// `CLAUSE_QUESTION`.
+    pub const QUESTION: Self = Self::from_bits_retain(40 | 0x2000 | 0x0008_0000);
+    /// `CLAUSE_EXCLAMATION`.
+    pub const EXCLAMATION: Self = Self::from_bits_retain(45 | 0x3000 | 0x0008_0000);
+    /// `CLAUSE_COLON`.
+    pub const COLON: Self = Self::from_bits_retain(30 | 0x0004_0000);
+    /// `CLAUSE_SEMICOLON`, which the en and em dashes end a clause with too.
+    pub const SEMICOLON: Self = Self::from_bits_retain(30 | 0x1000 | 0x0004_0000);
+
+    /// Whether the clause ends a sentence (`CLAUSE_TYPE_SENTENCE`).
+    pub fn is_sentence(self) -> bool {
+        self.bits() & 0x0008_0000 != 0
+    }
+
+    /// The mark of a clause that ends in one of C's six plain clause values
+    /// (`CLAUSE_PERIOD`, `CLAUSE_QUESTION`, `CLAUSE_EXCLAMATION`, `CLAUSE_COMMA`,
+    /// `CLAUSE_COLON`, `CLAUSE_SEMICOLON`), compared without the flags above
+    /// `CLAUSE_TYPE`, as piper-phonemize's `phonemize_eSpeak` compares them to
+    /// put punctuation back after each clause.  `None` for anything else: the
+    /// end of the text, a paragraph, an ellipsis, a mark that needs no space
+    /// after it (`。`), or a clause broken off without one.
+    pub fn punctuation(self) -> Option<char> {
+        let plain = Self::from_bits_retain(self.bits() & 0x000F_FFFF);
+        [
+            (Self::PERIOD, '.'),
+            (Self::QUESTION, '?'),
+            (Self::EXCLAMATION, '!'),
+            (Self::COMMA, ','),
+            (Self::COLON, ':'),
+            (Self::SEMICOLON, ';'),
+        ]
+        .into_iter()
+        .find_map(|(value, mark)| (value == plain).then_some(mark))
+    }
+}
+
+/// One clause of a text: its phonemes and the value C's `ReadClause` ended it
+/// with.  A list of them is what repeated calls of upstream's
+/// `espeak_TextToPhonemesWithTerminator` give, one clause a call, until the
+/// text runs out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhonemeClause {
+    /// The clause's phonemes, as its line of [`Translator::text_to_ipa`].
+    pub phonemes: String,
+    /// How the clause ended: the value of the mark that ended it
+    /// ([`clause_type_of`]), [`ClauseFlags::EOF`] for the last clause when the
+    /// text ran out, and [`ClauseFlags::NONE`] for a break at a character that
+    /// has no clause value (the port's SSML break character, U+E000, which
+    /// plain text can hold too).  The flags `ReadClause` adds from the text around
+    /// the mark are not set: `CLAUSE_DOT_AFTER_LAST_WORD`, and the paragraph
+    /// a blank line after the mark makes.
+    pub terminator: ClauseFlags,
+}
+
 /// Intonation pattern for a clause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intonation {
@@ -8606,90 +8671,74 @@ enum SymbolName {
     Operator,
 }
 
-/// How C classifies this character as clause punctuation
-/// (`clause_type_from_codepoint`): which clause type it ends, and whether it
-/// ends one even when no space follows (`OPTIONAL_SPACE_AFTER` — the Devanagari
-/// danda and the CJK full stop do, which is how scripts written without spaces
-/// get sentence breaks at all).  `None` for everything else.
+/// C's `clause_type_from_codepoint`: the clause value a character ends a
+/// clause with, `None` for a character that ends none.
 ///
 /// Transcribed from the `ESPEAKNG_PROPERTY_*` clause-type properties in
-/// `ucd-tools/src/proplist.c`, keeping only the property combinations C's
-/// `switch` maps to a clause type: U+2048/U+2049 (`⁈`/`⁉`) carry both
-/// QUESTION_MARK and EXCLAMATION_MARK, hit no case, and so *are* spoken by name.
-fn clause_punctuation_class(c: char) -> Option<(ClauseTerminator, bool)> {
-    use ClauseTerminator::{Comma, Exclamation, Period, Question};
-    let code = c as u32;
-    let class = match code {
+/// `ucd-tools/src/proplist.c` through C's `switch`, which keeps only some
+/// combinations of them: U+2048/U+2049 (`⁈`/`⁉`) carry both QUESTION_MARK and
+/// EXCLAMATION_MARK, hit no case, and so *are* spoken by name.  The en and em
+/// dashes (EXTENDED_DASH) end a clause as a semicolon does, the inverted `¡`
+/// and `¿` as a semicolon with no space needed after it, and the ellipsis as a
+/// semicolon whose name may be spoken.
+pub fn clause_type_of(c: char) -> Option<ClauseFlags> {
+    let flags = match c as u32 {
+        0x003A
+        | 0x0706..=0x0707
+        | 0x1365..=0x1366
+        | 0x1804
+        | 0x2982
+        | 0xA6F4
+        | 0xFE13
+        | 0xFE55
+        | 0x12471..=0x12472
+        | 0x1DA8A
+        | 0xE003A => ClauseFlags::COLON,
         0x002C
-        | 0x003A..=0x003B
-        | 0x0387
         | 0x055D
         | 0x060C
-        | 0x061B
         | 0x0702
-        | 0x0706..=0x0708
         | 0x07F8
         | 0x0F14
-        | 0x1363..=0x1366
+        | 0x1363
         | 0x1802
-        | 0x1804
         | 0x1808
-        | 0x2013..=0x2014
-        | 0x204F
-        | 0x2982
         | 0x2E32
-        | 0x2E34..=0x2E35
-        | 0x2E3A..=0x2E3B
+        | 0x2E34
         | 0x2E41
         | 0xA4FE
         | 0xA60D
-        | 0xA6F4..=0xA6F6
+        | 0xA6F5
         | 0xFE10..=0xFE11
-        | 0xFE13..=0xFE14
-        | 0xFE31..=0xFE32
         | 0xFE50..=0xFE51
-        | 0xFE54..=0xFE55
         | 0xFF64
         | 0x1144D
-        | 0x12471..=0x12472
         | 0x1DA87
-        | 0x1DA89..=0x1DA8A
         | 0x1F101..=0x1F10A
-        | 0xE002C
-        | 0xE003A..=0xE003B => (Comma, false),
-        0x00A1
-        | 0x00BF
-        | 0x0EAF
-        | 0x1801
-        | 0x2026
-        | 0x22EE..=0x22F1
-        | 0x3001
-        | 0xFE19
-        | 0xFF0C
-        | 0xFF1A..=0xFF1B => (Comma, true),
-        0x0021
-        | 0x055B..=0x055C
-        | 0x0703
-        | 0x07F9
-        | 0x1944
-        | 0x203C
-        | 0x2755
-        | 0x2757
-        | 0x2762..=0x2763
-        | 0xFE15
-        | 0xFE57
-        | 0x1E95E
-        | 0xE0021 => (Exclamation, false),
-        0xFF01 => (Exclamation, true),
+        | 0xE002C => ClauseFlags::COMMA,
+        0x003B
+        | 0x0387
+        | 0x061B
+        | 0x0708
+        | 0x1364
+        | 0x2013..=0x2014
+        | 0x204F
+        | 0x2E35
+        | 0x2E3A..=0x2E3B
+        | 0xA6F6
+        | 0xFE14
+        | 0xFE31..=0xFE32
+        | 0xFE54
+        | 0x1DA89
+        | 0xE003B => ClauseFlags::SEMICOLON,
+        0xFF1A => ClauseFlags::COLON.union(ClauseFlags::OPTIONAL_SPACE_AFTER),
+        0x3001 | 0xFF0C => ClauseFlags::COMMA.union(ClauseFlags::OPTIONAL_SPACE_AFTER),
+        0x00A1 | 0x00BF | 0xFF1B => ClauseFlags::SEMICOLON.union(ClauseFlags::OPTIONAL_SPACE_AFTER),
         0x002E
         | 0x06D4
-        | 0x0700..=0x0701
+        | 0x0701
         | 0x0704
-        | 0x0965
-        | 0x0F0E
-        | 0x10FB
         | 0x1362
-        | 0x1368
         | 0x166E
         | 0x1803
         | 0x1809
@@ -8708,11 +8757,10 @@ fn clause_punctuation_class(c: char) -> Option<(ClauseTerminator, bool)> {
         | 0x1BC9F
         | 0x1DA88
         | 0x1F100
-        | 0xE002E => (Period, false),
-        0x0589 | 0x0964 | 0x0DF4 | 0x0F0D | 0x3002 | 0xFF0E => (Period, true),
+        | 0xE002E => ClauseFlags::PERIOD,
+        0x0700 | 0x0965 | 0x0F0E | 0x10FB | 0x1368 | 0x2029 => ClauseFlags::PARAGRAPH,
         0x003F
         | 0x037E
-        | 0x055E
         | 0x061F
         | 0x0709
         | 0x1367
@@ -8726,11 +8774,51 @@ fn clause_punctuation_class(c: char) -> Option<(ClauseTerminator, bool)> {
         | 0xFE56
         | 0x11143
         | 0x1E95F
-        | 0xE003F => (Question, false),
-        0xFF1F => (Question, true),
+        | 0xE003F => ClauseFlags::QUESTION,
+        0x0021
+        | 0x0703
+        | 0x07F9
+        | 0x1944
+        | 0x203C
+        | 0x2755
+        | 0x2757
+        | 0x2762..=0x2763
+        | 0xFE15
+        | 0xFE57
+        | 0x1E95E
+        | 0xE0021 => ClauseFlags::EXCLAMATION,
+        0x0589 | 0x0964 | 0x0DF4 | 0x0F0D | 0x3002 | 0xFF0E => {
+            ClauseFlags::PERIOD.union(ClauseFlags::OPTIONAL_SPACE_AFTER)
+        }
+        0xFF1F => ClauseFlags::QUESTION.union(ClauseFlags::OPTIONAL_SPACE_AFTER),
+        0xFF01 => ClauseFlags::EXCLAMATION.union(ClauseFlags::OPTIONAL_SPACE_AFTER),
+        0x055E => ClauseFlags::QUESTION.union(ClauseFlags::PUNCT_IN_WORD),
+        0x055B..=0x055C => ClauseFlags::EXCLAMATION.union(ClauseFlags::PUNCT_IN_WORD),
+        0x0EAF | 0x1801 | 0x2026 | 0x22EE..=0x22F1 | 0xFE19 => ClauseFlags::SEMICOLON
+            .union(ClauseFlags::OPTIONAL_SPACE_AFTER)
+            .union(ClauseFlags::SPEAK_PUNCT_NAME),
         _ => return None,
     };
-    Some(class)
+    Some(flags)
+}
+
+/// How C classifies this character as clause punctuation
+/// ([`clause_type_of`]): which clause type it ends, and whether it ends one
+/// even when no space follows (`OPTIONAL_SPACE_AFTER` — the Devanagari danda
+/// and the CJK full stop do, which is how scripts written without spaces get
+/// sentence breaks at all).  `None` for everything else.
+fn clause_punctuation_class(c: char) -> Option<(ClauseTerminator, bool)> {
+    let flags = clause_type_of(c)?;
+    let class = if !flags.is_sentence() {
+        ClauseTerminator::Comma
+    } else {
+        match flags.bits() & ClauseFlags::INTONATION_MASK.bits() {
+            0x2000 => ClauseTerminator::Question,
+            0x3000 => ClauseTerminator::Exclamation,
+            _ => ClauseTerminator::Period,
+        }
+    };
+    Some((class, flags.contains(ClauseFlags::OPTIONAL_SPACE_AFTER)))
 }
 
 /// Whether the character is clause punctuation at all — it breaks the clause
@@ -11587,6 +11675,74 @@ impl Translator {
     pub fn text_to_ipa_with_terminator(&self, text: &str) -> Result<(String, ClauseTerminator)> {
         let ipa = self.text_to_ipa(text)?;
         Ok((ipa, clause_terminator_of(text)))
+    }
+
+    /// Translate free text to IPA clause by clause, with the value C's
+    /// `ReadClause` ended each clause with.
+    ///
+    /// This is what calling upstream's `espeak_TextToPhonemesWithTerminator`
+    /// until the text runs out gives, and what a phonemizer that puts the
+    /// punctuation back and splits sentences needs (piper-phonemize's
+    /// `phonemize_eSpeak`): `"Stop — go"` is two clauses, the first ended by
+    /// [`ClauseFlags::SEMICOLON`], where [`text_to_ipa_with_terminator`]
+    /// reports only how the whole text ends.  The phonemes are the lines of
+    /// [`text_to_ipa`], so the two always agree.  A clause the text ends with
+    /// after its last mark is returned when anything but space follows the
+    /// mark, as C returns it, even when it has no phonemes (`"Hello. )"`).
+    ///
+    /// [`text_to_ipa`]: Self::text_to_ipa
+    /// [`text_to_ipa_with_terminator`]: Self::text_to_ipa_with_terminator
+    ///
+    /// ```no_run
+    /// use espeak_ng::translate::{ClauseFlags, Translator};
+    /// let t = Translator::new("en-us", None)?;
+    /// let clauses = t.text_to_ipa_clauses("Stop — go")?;
+    /// assert_eq!(clauses.len(), 2);
+    /// assert_eq!(clauses[0].terminator, ClauseFlags::SEMICOLON);
+    /// assert_eq!(clauses[1].terminator, ClauseFlags::EOF);
+    /// # Ok::<(), espeak_ng::Error>(())
+    /// ```
+    pub fn text_to_ipa_clauses(&self, text: &str) -> Result<Vec<PhonemeClause>> {
+        let codes = self.translate_to_codes_inner(text, true)?;
+        let data = self.data()?;
+        let lines = phoneme_ipa::codes_to_ipa_lines(
+            &codes,
+            &data.phdata,
+            &self.data_dir,
+            &self.options.lang,
+            false,
+            self.options.ipa_tie,
+            self.options.ipa_separator,
+        );
+        let is_break = |c: &PhonemeCode| c.is_boundary && c.code == 0 && c.clause_char.is_some();
+        let mut ends: Vec<ClauseFlags> = codes
+            .iter()
+            .filter(|c| is_break(c))
+            .map(|c| {
+                c.clause_char
+                    .and_then(clause_type_of)
+                    .unwrap_or(ClauseFlags::NONE)
+            })
+            .collect();
+        let after_last = codes
+            .iter()
+            .rposition(is_break)
+            .map_or(codes.as_slice(), |k| codes.get(k + 1..).unwrap_or_default());
+        let text_follows = ends.is_empty()
+            || after_last
+                .iter()
+                .any(|c| !(c.is_boundary && c.code == PHON_END_WORD && c.marker.is_none()));
+        if text_follows {
+            ends.push(ClauseFlags::EOF);
+        }
+        Ok(lines
+            .into_iter()
+            .zip(ends)
+            .map(|(line, terminator)| PhonemeClause {
+                phonemes: line.trim_end_matches(' ').to_string(),
+                terminator,
+            })
+            .collect())
     }
 
     /// Translate free text to IPA, interpreting SSML markup (`-m` mode).

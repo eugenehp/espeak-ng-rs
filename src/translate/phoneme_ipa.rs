@@ -157,6 +157,25 @@ pub fn codes_to_ipa_opts(
     tie: Option<char>,
     sep: Option<char>,
 ) -> String {
+    codes_to_ipa_lines(codes, phdata, data_dir, lang, preserve_punctuation, tie, sep)
+        .join("\n")
+        .trim_end_matches([' ', '\n'])
+        .to_string()
+}
+
+/// [`codes_to_ipa_opts`] as one line per clause, before the empty clauses at
+/// the end are dropped: a line for each clause boundary in `codes` and one for
+/// the codes after the last of them, which is empty when nothing follows it.
+#[allow(clippy::too_many_arguments)]
+pub fn codes_to_ipa_lines(
+    codes: &[PhonemeCode],
+    phdata: &PhonemeData,
+    data_dir: &Path,
+    lang: &str,
+    preserve_punctuation: bool,
+    tie: Option<char>,
+    sep: Option<char>,
+) -> Vec<String> {
     // Indices of the codes that are actual sounds, for neighbour lookups.
     // (the lengthener is a flag on its phoneme in C, not a neighbour).
     let is_sound = |c: &PhonemeCode| {
@@ -367,10 +386,7 @@ pub fn codes_to_ipa_opts(
     let _ = straight_quote_open;
     out.split('\n')
         .map(|line| line.trim_matches(' ').replace(PAUSE_MARK, ""))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end_matches([' ', '\n'])
-        .to_string()
+        .collect()
 }
 
 /// Where a pause stands in the IPA, until the spaces are tidied.
