@@ -13503,6 +13503,7 @@ impl Translator {
                         .with(std::cell::Cell::get)
                         .unwrap_or(stress_opts.reduce)
                 };
+                stress_marks_to_their_vowels(own, own_flags, phdata);
                 if stress_opts.stress_flags & 0x08 != 0 {
                     diminish_next_unstressed(own, phdata);
                     own_flags.resize(own.len(), false);
@@ -14185,6 +14186,66 @@ fn promote_stress_in_unstressed_clauses(
                 },
             ),
         }
+    }
+}
+
+/// C's `TranslateWord2` gives a stress code's level to the next vowel of the
+/// word, whatever consonants stand between, while the port reads a mark as
+/// belonging to the code after it.  So a mark the rules or the dictionary
+/// wrote before a syllable's consonants (English `_) re (` is `,ri:`) is moved
+/// to stand before that vowel, before the phoneme programs run, and keeps the
+/// stress C gives it: "rediscover" is `r,i:dI2sk'Vv3`.  `from_dict` (one entry
+/// per code) moves with it.  A mark with no vowel after it in its word is left
+/// where it is.
+fn stress_marks_to_their_vowels(
+    codes: &mut Vec<PhonemeCode>,
+    from_dict: &mut Vec<bool>,
+    phdata: &PhonemeData,
+) {
+    use crate::phoneme::{PHON_STRESS_2, PHON_STRESS_P2, PHON_STRESS_TONIC, PHON_SYLLABIC};
+    let is_mark = |c: &PhonemeCode| {
+        c.marker.is_none()
+            && !c.is_boundary
+            && ((PHON_STRESS_2..=PHON_STRESS_P2).contains(&c.code) || c.code == PHON_STRESS_TONIC)
+    };
+    let ends_word = |d: &PhonemeCode| {
+        d.is_boundary
+            || d.code == crate::phoneme::PHON_END_WORD
+            || (crate::phoneme::PHON_STRESS_U..=crate::phoneme::PHON_STRESS_PREV).contains(&d.code)
+            || d.code == PHON_STRESS_TONIC
+    };
+    let mut moves: Vec<(usize, usize)> = Vec::new();
+    for (i, c) in codes.iter().enumerate() {
+        if !is_mark(c) {
+            continue;
+        }
+        let mut next = codes
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .filter(|(_, d)| d.marker.is_none())
+            .peekable();
+        let mut first = true;
+        while let Some((k, d)) = next.next() {
+            if ends_word(d) {
+                break;
+            }
+            if phdata.get(d.code).is_some_and(|p| p.typ == 2)
+                || next.peek().is_some_and(|(_, e)| e.code == PHON_SYLLABIC)
+            {
+                if !first {
+                    moves.push((i, k));
+                }
+                break;
+            }
+            first = false;
+        }
+    }
+    for &(i, k) in moves.iter().rev() {
+        let mark = codes.remove(i);
+        codes.insert(k - 1, mark);
+        let flag = from_dict.remove(i);
+        from_dict.insert(k - 1, flag);
     }
 }
 
