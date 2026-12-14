@@ -7737,7 +7737,16 @@ fn foreign_script_voice(word: &str, lang: &str) -> Option<&'static str> {
 /// A word with more than `max_initial_consonants` consonants before its first
 /// vowel (or none at all) is read letter by letter — that is how "BBC" becomes
 /// `b,i:b,i:s'i:`.
-fn is_unpronounceable(rest: &str, dict: &Dictionary, lang_opts: &LangOptions) -> bool {
+///
+/// `next_word` is the start of the word after it, which C's clause buffer
+/// holds after the word, so a start-of-word rule's post-context can read it:
+/// English `_) mc (_L05` makes "Mc" in "McGill" pronounceable (`m@`).
+fn is_unpronounceable(
+    rest: &str,
+    next_word: &[u8],
+    dict: &Dictionary,
+    lang_opts: &LangOptions,
+) -> bool {
     // (After the `.replace` table, which C applies as it reads the text:
     // English `ﬁsh` is "fish".)
     let replaced = dict.apply_replacements(rest);
@@ -7815,7 +7824,10 @@ fn is_unpronounceable(rest: &str, dict: &Dictionary, lang_opts: &LangOptions) ->
         // C's `Unpronouncable2`: no rule that starts the word.
         let mut buf = vec![b' '];
         buf.extend_from_slice(rest.split(' ').next().unwrap_or_default().as_bytes());
-        buf.extend_from_slice(b"  ");
+        buf.push(b' ');
+        let next = next_word.split(|&b| b == 0).next().unwrap_or_default();
+        buf.extend_from_slice(next);
+        buf.push(b' ');
         buf.push(0);
         let (mut vowels, mut stressed) = (0i32, 0i32);
         let r = crate::dictionary::rules::untraced(|| {
@@ -8340,6 +8352,7 @@ fn spelling_stress_reduced(count: usize, n_stress: usize, options: &LangOptions)
 /// remainder still to translate — the `Unpronouncable` loop of `TranslateWord3`.
 fn spell_unpronounceable<'a>(
     word: &'a str,
+    next_word: &[u8],
     dict: &Dictionary,
     phdata: &PhonemeData,
     stress_opts: &StressOpts,
@@ -8353,7 +8366,8 @@ fn spell_unpronounceable<'a>(
     let mut posn = 0usize;
     let mut length = 999usize;
     while (length < 3 && length > 0)
-        || (word.chars().count() > 1 && is_unpronounceable(rest, dict, lang_opts_ref(options)))
+        || (word.chars().count() > 1
+            && is_unpronounceable(rest, next_word, dict, lang_opts_ref(options)))
     {
         let Some(c) = rest.chars().next() else { break };
         if c == '\'' {
@@ -9840,6 +9854,7 @@ pub(crate) fn build_translate_entries(
                     ));
                     continue;
                 }
+                let next_word = next_word_opening(tokens, token_ix + 1, &options.lang);
                 // A letter the rules have nothing for (C's `FLAG_SPELLWORD`): the
                 // word is read letter by letter, each letter a word of its own.
                 // (Not a word the dictionary replaces by another, Tamil "tamil".)
@@ -9847,7 +9862,7 @@ pub(crate) fn build_translate_entries(
                 // `ᚠᚡ` is spelled as one word, below.)
                 if !wr.found_in_list
                     && wr.dict_flags & crate::dictionary::FLAG_TEXTMODE == 0
-                    && !is_unpronounceable(&lower, dict, options)
+                    && !is_unpronounceable(&lower, &next_word, dict, options)
                     && rules_cannot_read(&lower, dict, options)
                 {
                     // Each letter is a word, and one nothing reads is said by
@@ -9902,10 +9917,10 @@ pub(crate) fn build_translate_entries(
                 // letter, then whatever remains is translated normally.
                 else if !wr.found_in_list
                     && wr.dict_flags & crate::dictionary::FLAG_TEXTMODE == 0
-                    && is_unpronounceable(&lower, dict, options)
+                    && is_unpronounceable(&lower, &next_word, dict, options)
                 {
                     if let Some((letters, rest)) =
-                        spell_unpronounceable(&lower, dict, phdata, stress_opts, options)
+                        spell_unpronounceable(&lower, &next_word, dict, phdata, stress_opts, options)
                     {
                         let mut ph = letters;
                         if !rest.is_empty() {
