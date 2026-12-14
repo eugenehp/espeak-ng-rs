@@ -8571,20 +8571,23 @@ fn suppress_abbreviation_periods(tokens: &mut Vec<Token>, ordinal_dot: bool, low
         }
     }
 
-    for &i in spaces_after.iter().rev() {
-        tokens.insert(i + 1, Token::Space);
-    }
-
     // A comma directly between two numbers is a digit separator, not a clause
     // break: `en "3,14"` reads "three fourteen" on one line upstream, where the
-    // port used to add a clause break as well as the space.
+    // port used to add a clause break as well as the space.  With a space
+    // after it, it ends the clause as any comma does (`"3, 2"`), which is why
+    // this is decided before the spaces after marks go back in.
     for i in 1..tokens.len().saturating_sub(1) {
         if matches!(tokens.get(i), Some(Token::ClauseBoundary(',')))
+            && !spaced_marks.contains(&i)
             && matches!(tokens.get(i - 1), Some(Token::Number(_)))
             && matches!(tokens.get(i + 1), Some(Token::Number(_)))
         {
             tokens.put(i, Token::Space);
         }
+    }
+
+    for &i in spaces_after.iter().rev() {
+        tokens.insert(i + 1, Token::Space);
     }
 }
 
