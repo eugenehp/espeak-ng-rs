@@ -10895,17 +10895,6 @@ pub(crate) fn promote_translate_entries(
                     TranslateEntryKind::Word | TranslateEntryKind::LangSwitch
                 ) && e.word_lower.as_deref() != Some(HOLDS_PLACE)
             });
-            let following_all_unstressed = entries
-                .get(i + 1..)
-                .unwrap_or_default()
-                .iter()
-                .filter(|e| e.kind == TranslateEntryKind::Word)
-                .all(|e| {
-                    !e.phonemes
-                        .iter()
-                        .any(|&c| c == PHON_STRESS_P_CODE || c == PHON_STRESS_P2_CODE)
-                });
-
             // `$unstressend`: a word that ends a clause with a stress before it
             // has only a secondary one (Hungarian "teher").
             if dict_flags & FLAG_UNSTRESS_END != 0 {
@@ -10938,23 +10927,11 @@ pub(crate) fn promote_translate_entries(
             {
                 Some(sep) => {
                     let mut tail = phonemes.get(sep + 1..).unwrap_or_default().to_vec();
-                    promote_strend_stress(
-                        &mut tail,
-                        phdata,
-                        dict_flags,
-                        is_last_word,
-                        following_all_unstressed,
-                    );
+                    promote_strend_stress(&mut tail, phdata, dict_flags, is_last_word, false);
                     phonemes.truncate(sep + 1);
                     phonemes.extend(tail);
                 }
-                None => promote_strend_stress(
-                    phonemes,
-                    phdata,
-                    dict_flags,
-                    is_last_word,
-                    following_all_unstressed,
-                ),
+                None => promote_strend_stress(phonemes, phdata, dict_flags, is_last_word, false),
             }
         }
 
