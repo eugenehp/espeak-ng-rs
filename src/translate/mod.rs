@@ -9949,8 +9949,15 @@ pub(crate) fn build_translate_entries(
                         }
                     }
                 }
-                // C's `TranslateRoman`, for a word the list doesn't have.
-                if !wr.found_in_list && wr.dict_flags & crate::dictionary::FLAG_TEXTMODE == 0 {
+                // C's `TranslateRoman`, for a word the list doesn't have.  A
+                // word the list marks `$abbrev` without a pronunciation is
+                // spelled even when it is a Roman number too (C sets
+                // `spell_word` first): English `VI`, `XL`, and `xxx`.
+                if !wr.found_in_list
+                    && wr.dict_flags
+                        & (crate::dictionary::FLAG_TEXTMODE | crate::dictionary::FLAG_ABBREV)
+                        == 0
+                {
                     let prev_digit = matches!(
                         (
                             token_ix.checked_sub(1).and_then(|k| tokens.get(k)),
