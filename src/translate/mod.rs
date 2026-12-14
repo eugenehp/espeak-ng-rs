@@ -13504,8 +13504,7 @@ impl Translator {
                         .unwrap_or(stress_opts.reduce)
                 };
                 if stress_opts.stress_flags & 0x08 != 0 {
-                    diminish_next_unstressed(own, phdata);
-                    own_flags.resize(own.len(), false);
+                    diminish_next_unstressed(own, own_flags, phdata);
                 }
                 resolve_virtual_phonemes_in_codes(own, phdata, own_flags, reduce);
                 apply_list_editing_instructions(
@@ -14646,8 +14645,14 @@ fn diminish_unstressed_runs(
 /// English's form of the pass over unstressed vowels (`stress_flags & 0x08`):
 /// at an unstressed vowel, C already diminishes the next one, up to a pause,
 /// when its word is unstressed, before that vowel's phoneme program runs.  So
-/// the program sees it: English "we am" is `wi:; 'a#m`.
-fn diminish_next_unstressed(codes: &mut Vec<PhonemeCode>, phdata: &PhonemeData) {
+/// the program sees it: English "we am" is `wi:; 'a#m`.  `from_dict` (C's
+/// `SFLAG_DICTIONARY`, one entry per code) gets an entry for each code added,
+/// so the flags stay with their phonemes.
+fn diminish_next_unstressed(
+    codes: &mut Vec<PhonemeCode>,
+    from_dict: &mut Vec<bool>,
+    phdata: &PhonemeData,
+) {
     let (level, wordstress) = stress_levels(codes, phdata);
     let pause = |c: &PhonemeCode| {
         c.is_boundary && c.code == 0
@@ -14683,13 +14688,16 @@ fn diminish_next_unstressed(codes: &mut Vec<PhonemeCode>, phdata: &PhonemeData) 
             {
                 codes.set_code(k, crate::phoneme::PHON_STRESS_D);
             }
-            _ => codes.insert(
-                v,
-                PhonemeCode {
-                    code: crate::phoneme::PHON_STRESS_D,
-                    ..Default::default()
-                },
-            ),
+            _ => {
+                codes.insert(
+                    v,
+                    PhonemeCode {
+                        code: crate::phoneme::PHON_STRESS_D,
+                        ..Default::default()
+                    },
+                );
+                from_dict.insert(v.min(from_dict.len()), false);
+            }
         }
     }
 }
