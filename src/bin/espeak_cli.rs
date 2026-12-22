@@ -24,6 +24,8 @@ struct Cli {
     sep: Option<char>,
     tie: Option<char>,
     stdout_wav: bool,
+    /// `--word-events`: plain-text word starts on stderr (see `emit_word_events`).
+    word_events: bool,
     wave_out: Option<PathBuf>,
     print_help: bool,
     print_version: bool,
@@ -253,13 +255,28 @@ fn run() -> std::io::Result<()> {
             let (pcm, rate, events) = engine
                 .synth_with_events(&text)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
+            if cli.word_events {
+                emit_word_events(&events);
+            }
             return write_split_wavs(&path, &pcm, rate, &events, minutes);
         }
     }
 
-    let (pcm, rate) = engine
-        .synth(&text)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
+    // `--word-events`: synthesize through the event path and report each
+    // word start on stderr before the WAV goes out, so stdout stays pure
+    // WAV.  With `-m` the timings are measured through the splice and the
+    // offsets are byte offsets in the SSML source.
+    let (pcm, rate) = if cli.word_events {
+        let (pcm, rate, events) = engine
+            .synth_with_events(&text)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
+        emit_word_events(&events);
+        (pcm, rate)
+    } else {
+        engine
+            .synth(&text)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?
+    };
 
     if cli.stdout_wav || cli.wave_out.is_some() {
         let mut buf = Vec::new();
@@ -1110,6 +1127,30 @@ fn resolved_data_dir(path_arg: Option<&Path>) -> PathBuf {
     PathBuf::from(default_data_dir())
 }
 
+/// `--word-events`: one `espeak-word-v1<TAB>audio-ms<TAB>source-byte-offset`
+/// record per spoken word on **stderr** (stdout stays pure WAV).
+///
+/// This is the CLI surface of the library's word events
+/// ([`EspeakNg::synth_with_events`]) — the same records the
+/// `rust-tts-wrapper` eSpeak engine consumes, formerly shipped there as a
+/// local patch.  The next record's time is the previous word's end; library
+/// users should prefer `synth_with_word_events`, which also carries the
+/// word text, its length, and sample-accurate timings.  With `--markup`
+/// the records still carry measured timings, and the offsets are byte
+/// offsets in the original SSML source.
+fn emit_word_events(events: &[espeak_ng::engine::SynthEvent]) {
+    use espeak_ng::engine::EventKind;
+
+    for event in events {
+        if matches!(event.kind, EventKind::Word(_)) {
+            eprintln!(
+                "espeak-word-v1\t{}\t{}",
+                event.audio_position_ms, event.text_position
+            );
+        }
+    }
+}
+
 /// `--split=<minutes>`: write the audio as `<name>_01<ext>`, `<name>_02<ext>`, …
 /// cutting at the first sentence boundary after each `minutes` of audio — the
 /// `samples_total > samples_split` test in upstream's `SynthCallback`, which
@@ -1273,6 +1314,7 @@ fn parse_args(args: Vec<OsString>) -> Cli {
                     "--version" => cli.print_version = true,
                     "--ipa" => cli.ipa = true,
                     "--markup" => cli.markup = true,
+                    "--word-events" => cli.word_events = true,
                     "--stdout" => cli.stdout_wav = true,
                     "--stdin" => cli.stdin_all = true,
                     // --compile[=lang] / --compile-debug[=lang]: dictionary
@@ -1547,6 +1589,8 @@ Speech (WAV only; playback not implemented)
   --stdout         WAV to stdout
   --split[=<min>]  Split -w output into <name>_01, _02, … at the first sentence
                    boundary past every <min> minutes (default 30)
+  --word-events    Emit word starts as versioned records on stderr:
+                   espeak-word-v1<TAB>audio-ms<TAB>source-byte-offset
   -s -p -P -a      Speed, pitch, pitch range, amplitude (same ranges as upstream)
   -g <n>           Word gap, in units of 10 ms
   -z               No pause at the end of the text
