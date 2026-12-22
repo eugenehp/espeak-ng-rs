@@ -1,0 +1,16 @@
+# The examples shown on the project site's Examples page. Each binary is one
+# example; its leading `//!` lines are the title and the description there.
+#
+#   cargo build          # check they compile
+#   cargo run --bin ipa  # run one (needs espeak-ng data, see the README)
+[package]
+name    = "espeak-ng-site-examples"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Kept out of the repository's workspace, like `site/wasm`.
+[workspace]
+
+[dependencies]
+espeak-ng = { path = "../..", default-features = false, features = ["bundled-data-uk"] }

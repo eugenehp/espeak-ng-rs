@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c1714"/>
+      <stop offset="1" stop-color="#2a1a12"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <g stroke="#e8743b" stroke-linecap="round" opacity="0.22" stroke-width="14">
+    <path d="M780 220v190M820 150v330M860 200v230M900 120v390M940 180v270M980 240v150M1020 200v230M1060 260v110M1100 290v50M1140 310v10"/>
+  </g>
+  <g transform="translate(80 92)">
+    <rect width="96" height="96" rx="21" fill="#b7410e"/>
+    <g stroke="#fff" stroke-width="7" stroke-linecap="round" fill="none">
+      <path d="M18 48v0M31 37v22M43.5 22.5v51M56 31.5v33M69 40.5v15M82 46.5v3"/>
+    </g>
+  </g>
+  <text x="80" y="300" fill="#f4efe9" font-family="SF Mono, Menlo, Consolas, monospace" font-size="84" font-weight="700">espeak-ng-rs</text>
+  <text x="80" y="372" fill="#d9cfc6" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="40">eSpeak NG text-to-speech in pure Rust</text>
+  <text x="80" y="450" fill="#e8743b" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" font-size="30" font-weight="600">100+ languages · bit-identical to the C engine · runs in WebAssembly</text>
+  <text x="80" y="550" fill="#a09890" font-family="SF Mono, Menlo, Consolas, monospace" font-size="28">eugenehp.github.io/espeak-ng-rs</text>
+</svg>
