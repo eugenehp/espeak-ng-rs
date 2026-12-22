@@ -9,6 +9,8 @@
 		{ voice: 'fr-fr', label: 'Français', text: 'Bonjour tout le monde, il fait beau aujourd’hui.' },
 		{ voice: 'es', label: 'Español', text: 'El veloz murciélago hindú comía feliz cardillo y kiwi.' },
 		{ voice: 'ru', label: 'Русский', text: 'Съешь же ещё этих мягких французских булок, да выпей чаю.' },
+		{ voice: 'uk', label: 'Українська', text: 'Доброго ранку! Як справи? Цей голос звучить просто у вашому браузері.' },
+		{ voice: 'he', label: 'עברית', text: 'שלום! מה שלומך? אני מדבר עברית.' },
 		{ voice: 'hi', label: 'हिन्दी', text: 'नमस्ते, आप कैसे हैं?' }
 	];
 
@@ -105,7 +107,7 @@
 		{/each}
 	</div>
 
-	<textarea bind:value={text} rows="4" aria-label="Text to speak" spellcheck="false"></textarea>
+	<textarea bind:value={text} rows="4" aria-label="Text to speak" spellcheck="false" dir="auto"></textarea>
 
 	<div class="controls">
 		<label>
@@ -268,7 +270,7 @@
 		font-size: 0.85rem;
 	}
 	.error {
-		color: #d33;
+		color: var(--error);
 		margin: 0;
 	}
 	audio {

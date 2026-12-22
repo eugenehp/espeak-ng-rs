@@ -43,14 +43,14 @@
 
 <table>
 	<thead>
-		<tr><th>Language</th><th>Code</th><th>Family</th><th></th></tr>
+		<tr><th>Language</th><th>Code</th><th class="family">Family</th><th></th></tr>
 	</thead>
 	<tbody>
 		{#each shown as v (v.id)}
 			<tr>
 				<td>{v.name}</td>
 				<td><code>{v.id}</code></td>
-				<td class="muted">{v.family}</td>
+				<td class="muted family">{v.family}</td>
 				<td><a href="{resolve('/')}?voice={encodeURIComponent(v.id)}#demo">Try it</a></td>
 			</tr>
 		{/each}
@@ -62,9 +62,9 @@
 	Any voice can take a variant, which changes the speaker but not the language:
 	<code>en-us+f3</code>, <code>de+whisper</code>. The {data.variants.length} variants are:
 </p>
-<p class="variants">
-	{#each data.variants as v (v)}<code>{v}</code> {/each}
-</p>
+<ul class="variants">
+	{#each data.variants as v (v)}<li><code>{v}</code></li>{/each}
+</ul>
 
 <style>
 	.filters {
@@ -110,6 +110,19 @@
 		margin-top: 3rem;
 	}
 	.variants {
-		line-height: 2;
+		list-style: none;
+		padding: 0;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+	@media (max-width: 640px) {
+		.family {
+			display: none;
+		}
+		th,
+		td {
+			padding: 0.45rem 0.3rem;
+		}
 	}
 </style>

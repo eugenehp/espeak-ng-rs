@@ -55,7 +55,7 @@
 <Seo title="espeak-ng-rs — eSpeak NG text-to-speech in pure Rust" {description} path="/" {jsonLd} />
 
 <section class="hero">
-	<h1>eSpeak NG text-to-speech,<br />in pure Rust.</h1>
+	<h1>eSpeak NG text&#8209;to&#8209;speech,<br class="wide" /> in pure Rust.</h1>
 	<p class="lead">
 		A port of <a href="https://github.com/espeak-ng/espeak-ng">eSpeak NG</a> that turns text into IPA
 		and speech in over 100 languages, matching the C engine's output bit for bit.
@@ -66,7 +66,7 @@
 		<a class="button" href={crateUrl}>crates.io</a>
 		<a class="button" href={docsUrl}>API docs</a>
 	</div>
-	<pre class="install"><code>cargo add espeak-ng</code></pre>
+	<pre data-lang="bash" class="install"><code>cargo add espeak-ng</code></pre>
 </section>
 
 <section id="demo">
@@ -94,7 +94,7 @@
 
 <section>
 	<h2>In ten lines</h2>
-	<pre><code>{`use espeak_ng::EspeakNg;
+	<pre data-lang="rust"><code>{`use espeak_ng::EspeakNg;
 
 let engine = EspeakNg::new("en")?;
 
@@ -130,6 +130,24 @@ let (samples, rate) = engine.synth("hello world")?;`}</code></pre>
 	}
 	.hero {
 		padding-top: 3.5rem;
+	}
+	@media (max-width: 640px) {
+		section {
+			padding: 1.75rem 0;
+		}
+		.hero {
+			padding-top: 1.5rem;
+		}
+		.wide {
+			display: none;
+		}
+		.cta .button {
+			flex: 1 1 auto;
+			text-align: center;
+		}
+		.grid {
+			grid-template-columns: 1fr;
+		}
 	}
 	.cta {
 		display: flex;

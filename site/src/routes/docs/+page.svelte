@@ -32,9 +32,9 @@
 				<a href="#{id}">{label}</a>
 			{/each}
 			<hr />
-			<a href={docsUrl}>API reference ↗</a>
-			<a href="{repoUrl}/blob/main/MIGRATION.md">Migrating from 0.2 ↗</a>
-			<a href="{repoUrl}/blob/main/CHANGELOG.md">Changelog ↗</a>
+			<a class="external" href={docsUrl}>API reference ↗</a>
+			<a class="external" href="{repoUrl}/blob/main/MIGRATION.md">Migrating from 0.2 ↗</a>
+			<a class="external" href={resolve('/changelog')}>Changelog</a>
 		</nav>
 	</aside>
 
@@ -46,7 +46,7 @@
 		</p>
 
 		<h2 id="install">Installation</h2>
-		<pre><code>{`# the library
+		<pre data-lang="bash"><code>{`# the library
 cargo add espeak-ng
 
 # the command line: espeak-ng-rs, and an espeak-ng that may shadow the C one
@@ -59,7 +59,7 @@ cargo install espeak-ng --no-default-features`}</code></pre>
 		</p>
 
 		<h2 id="quick-start">Quick start</h2>
-		<pre><code>{`use espeak_ng::EspeakNg;
+		<pre data-lang="rust"><code>{`use espeak_ng::EspeakNg;
 
 let engine = EspeakNg::new("en")?;          // espeak_ng_Initialize + SetVoiceByName
 let ipa = engine.text_to_phonemes("hello")?; // espeak_TextToPhonemes
@@ -102,10 +102,10 @@ let (pcm, rate) = espeak_ng::text_to_pcm("en", "hi")?;`}</code></pre>
 			To ship without a system install, the data is published as crates and embedded at compile time.
 			Enable everything, or only the languages you need, then write the files out at start-up:
 		</p>
-		<pre><code>{`# Cargo.toml
+		<pre data-lang="toml"><code>{`# Cargo.toml
 espeak-ng = { version = "0.3", features = ["bundled-data"] }            # all languages
 espeak-ng = { version = "0.3", features = ["bundled-data-en", "bundled-data-uk"] }`}</code></pre>
-		<pre><code>{`let dir = std::env::temp_dir().join("espeak-ng-data");
+		<pre data-lang="rust"><code>{`let dir = std::env::temp_dir().join("espeak-ng-data");
 espeak_ng::install_bundled_languages(&dir, &["en", "uk"])?; // or install_bundled_data(&dir)
 let engine = espeak_ng::EspeakNg::with_data_dir("uk", &dir)?;
 
@@ -118,7 +118,7 @@ espeak_ng::has_bundled_language("uk");   // true`}</code></pre>
 			optional <a href="{resolve('/languages')}#variants">variant</a> after a <code>+</code>:
 			<code>en-us+f3</code>. Parameters take the same ranges as eSpeak NG:
 		</p>
-		<pre><code>{`use espeak_ng::{EspeakNg, Gender, Parameter, VoiceSpec};
+		<pre data-lang="rust"><code>{`use espeak_ng::{EspeakNg, Gender, Parameter, VoiceSpec};
 
 let mut engine = EspeakNg::builder().voice("en-us").rate(175).pitch(50).build()?;
 engine.set_parameter(Parameter::Rate, 220);   // words per minute, 80–450
@@ -139,7 +139,7 @@ engine.set_voice_by_spec(VoiceSpec::builder().language("en").gender(Gender::Fema
 			<code>text_to_phonemes</code> returns IPA with stress marks, one clause per line. For a
 			phonemizer-style pipeline, keep the punctuation and join the clauses:
 		</p>
-		<pre><code>{`engine.text_to_phonemes("Hello, world. How are you?")?;
+		<pre data-lang="rust"><code>{`engine.text_to_phonemes("Hello, world. How are you?")?;
 // "həlˈəʊ\\nwˈɜːld\\nhˈaʊ ɑː juː"
 engine.text_to_phonemes_phonemizer("Hello, world. How are you?")?;
 // "həlˈəʊ, wˈɜːld. hˈaʊ ɑː juː?"
@@ -175,7 +175,7 @@ engine.text_to_phoneme_words("read the record")?; // per word: text, byte span, 
 			<code>espeak-ng-rs</code> accepts the upstream options it implements. There is no audio playback:
 			write WAV with <code>-w</code> or <code>--stdout</code>.
 		</p>
-		<pre><code>{`espeak-ng-rs -q --ipa -v en-us "When choices cease"   # IPA to stdout
+		<pre data-lang="bash"><code>{`espeak-ng-rs -q --ipa -v en-us "When choices cease"   # IPA to stdout
 espeak-ng-rs -x -v de "Guten Morgen"                   # phoneme mnemonics
 espeak-ng-rs -v fr -s 150 -p 60 -w out.wav "Bonjour"   # speed, pitch, WAV file
 espeak-ng-rs --stdout -v es "Hola" > hola.wav
@@ -207,7 +207,7 @@ espeak-ng-rs --help`}</code></pre>
 			engine an in-memory data directory. Under a WASI runtime such as wasmtime, point it at the data
 			on disk:
 		</p>
-		<pre><code>{`cargo build --release --target wasm32-wasip1 --manifest-path site/wasm/Cargo.toml
+		<pre data-lang="bash"><code>{`cargo build --release --target wasm32-wasip1 --manifest-path site/wasm/Cargo.toml
 echo "hello" | wasmtime run --dir espeak-ng-data::/data \\
     site/wasm/target/wasm32-wasip1/release/espeak-ng-web.wasm ipa en-us 175 50`}</code></pre>
 
@@ -272,16 +272,47 @@ echo "hello" | wasmtime run --dir espeak-ng-data::/data \\
 		padding: 0.4rem 0.6rem;
 		border-bottom: 1px solid var(--line);
 		vertical-align: top;
+		overflow-wrap: anywhere;
 	}
 	li {
 		margin: 0.25rem 0;
 	}
 	@media (max-width: 760px) {
 		.layout {
-			grid-template-columns: 1fr;
+			grid-template-columns: minmax(0, 1fr);
+			padding-top: 1rem;
 		}
+		/* The contents become a row of chips that stays in view. */
 		aside {
+			position: sticky;
+			top: 0;
+			z-index: 1;
+			background: var(--bg);
+			margin: 0 -1.25rem;
+			padding: 0.5rem 1.25rem;
+			border-bottom: 1px solid var(--line);
+		}
+		aside nav {
+			position: static;
+			display: flex;
+			gap: 0.4rem;
+			overflow-x: auto;
+			scrollbar-width: none;
+			white-space: nowrap;
+		}
+		aside a {
+			border: 1px solid var(--line);
+			border-radius: 999px;
+			padding: 0.15rem 0.7rem;
+			font-size: 0.82rem;
+			background: var(--card);
+		}
+		aside hr,
+		aside .external {
 			display: none;
+		}
+		h2 {
+			scroll-margin-top: 3.5rem;
 		}
 	}
 </style>

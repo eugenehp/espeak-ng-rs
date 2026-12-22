@@ -2,24 +2,8 @@
 	import Seo from '#lib/Seo.svelte';
 	import { repoUrl } from '#lib/site.ts';
 
-	// The examples are real programs in `site/examples`, compiled in CI; each
-	// starts with a `//!` title line and a `//!` description line.
-	const files = import.meta.glob('../../../examples/src/bin/*.rs', {
-		query: '?raw',
-		import: 'default',
-		eager: true
-	}) as Record<string, string>;
-
-	const order = ['ipa', 'wav', 'words', 'word_timings', 'streaming', 'background', 'voices', 'bundled'];
-	const examples = Object.entries(files)
-		.map(([path, source]) => {
-			const name = path.split('/').pop()!.replace(/\.rs$/, '');
-			const lines = source.split('\n');
-			const docs = lines.filter((l) => l.startsWith('//!')).map((l) => l.slice(3).trim());
-			const code = lines.slice(lines.findIndex((l) => !l.startsWith('//!'))).join('\n').trim();
-			return { name, title: docs[0] ?? name, body: docs.slice(1).join(' '), code };
-		})
-		.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+	let { data } = $props();
+	const examples = $derived(data.examples);
 </script>
 
 <Seo
@@ -44,7 +28,7 @@
 	<section id={e.name}>
 		<h2>{e.title}</h2>
 		<p>{e.body}</p>
-		<pre><code>{e.code}</code></pre>
+		<pre data-lang="rust"><code>{@html e.html}</code></pre>
 		<p class="source">
 			<a href="{repoUrl}/blob/main/site/examples/src/bin/{e.name}.rs">{e.name}.rs</a>
 		</p>

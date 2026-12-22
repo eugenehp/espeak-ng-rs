@@ -3,12 +3,20 @@
 [![crates.io](https://img.shields.io/crates/v/espeak-ng.svg)](https://crates.io/crates/espeak-ng)
 [![docs.rs](https://docs.rs/espeak-ng/badge.svg)](https://docs.rs/espeak-ng)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
+[![Live demo](https://img.shields.io/badge/demo-try%20in%20browser-b7410e.svg)](https://eugenehp.github.io/espeak-ng-rs/)
 
 A pure-Rust port of [eSpeak NG](https://github.com/espeak-ng/espeak-ng) text-to-speech,
 built with a test-first, bottom-up approach.
 
 The C library is used as an oracle: the Rust implementation must produce
 **bit-identical output** for every input.
+
+**[Try it in your browser →](https://eugenehp.github.io/espeak-ng-rs/)** The
+[project site](https://eugenehp.github.io/espeak-ng-rs/) runs the engine as
+WebAssembly, and has [documentation](https://eugenehp.github.io/espeak-ng-rs/docs/),
+[examples](https://eugenehp.github.io/espeak-ng-rs/examples/) and the full
+[list of languages](https://eugenehp.github.io/espeak-ng-rs/languages/). Its
+source is in [`site/`](site/).
 
 ---
 
@@ -417,6 +425,7 @@ espeak-ng-rs/
 │   ├── vs_c.rs             Criterion benchmark suite
 │   ├── bench.sh            Run benchmarks + generate BENCHMARK.md
 │   └── results/            Criterion JSON + SVG snapshots (committed)
+├── site/                   project site (SvelteKit → GitHub Pages) + WASM demo; see site/README.md
 ├── build.rs                pkg-config link (c-oracle) + CMake build (bundled-espeak)
 ├── Cargo.toml
 ├── BENCHMARK.md

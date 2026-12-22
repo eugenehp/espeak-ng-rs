@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { asset, resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import ThemeToggle from '#lib/ThemeToggle.svelte';
 	import { crateUrl, docsUrl, pages, repoUrl } from '#lib/site.ts';
 	import type { LayoutProps } from './$types';
 
@@ -24,10 +25,13 @@
 			<img src={asset('favicon.svg')} alt="" width="24" height="24" />
 			espeak-ng-rs
 		</a>
-		{#each pages.slice(1) as p (p.path)}
-			<a href={resolve(p.path)} aria-current={current(p.path) ? 'page' : undefined}>{p.label}</a>
-		{/each}
-		<a href={repoUrl}>GitHub</a>
+		<div class="links">
+			{#each pages.slice(1) as p (p.path)}
+				<a href={resolve(p.path)} aria-current={current(p.path) ? 'page' : undefined}>{p.label}</a>
+			{/each}
+			<a href={repoUrl}>GitHub</a>
+		</div>
+		<ThemeToggle />
 	</nav>
 </header>
 
@@ -43,35 +47,33 @@
 	</p>
 	<p>
 		<a href={repoUrl}>GitHub</a> · <a href={docsUrl}>API docs</a> · <a href={crateUrl}>crates.io</a> ·
-		<a href="{repoUrl}/blob/main/CHANGELOG.md">Changelog</a> ·
+		<a href={resolve('/changelog')}>Changelog</a> ·
 		<a href="{repoUrl}/issues">Issues</a>
 	</p>
 </footer>
 
 <style>
+	/* Each colour is light-dark(light, dark); color-scheme picks one. It
+	   follows the system unless ThemeToggle has set data-theme. */
 	:global(:root) {
-		--bg: #fbfaf8;
-		--fg: #1d1b19;
-		--muted: #6b655f;
-		--line: #e4dfd9;
-		--card: #ffffff;
-		--code: #f3f0ec;
-		--accent: #b7410e;
-		--accent-fg: #ffffff;
+		color-scheme: light dark;
+		--bg: light-dark(#fbfaf8, #141312);
+		--fg: light-dark(#1d1b19, #ece8e3);
+		--muted: light-dark(#6b655f, #a09890);
+		--line: light-dark(#e4dfd9, #2e2b28);
+		--card: light-dark(#ffffff, #1c1a18);
+		--code: light-dark(#f3f0ec, #23201e);
+		--accent: light-dark(#b7410e, #e8743b);
+		--accent-fg: light-dark(#ffffff, #141312);
+		--error: light-dark(#c62828, #ff8a80);
 		--radius: 10px;
 		--mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 	}
-	@media (prefers-color-scheme: dark) {
-		:global(:root) {
-			--bg: #141312;
-			--fg: #ece8e3;
-			--muted: #a09890;
-			--line: #2e2b28;
-			--card: #1c1a18;
-			--code: #23201e;
-			--accent: #e8743b;
-			--accent-fg: #141312;
-		}
+	:global(:root[data-theme='light']) {
+		color-scheme: light;
+	}
+	:global(:root[data-theme='dark']) {
+		color-scheme: dark;
 	}
 	:global(*) {
 		box-sizing: border-box;
@@ -144,6 +146,51 @@
 	nav a[aria-current='page'] {
 		color: var(--fg);
 	}
+	.links {
+		display: contents;
+	}
+	/* Phones: the brand and theme toggle on one row, the links in one row below
+	   scrolls sideways if it must, rather than wrapping raggedly. */
+	@media (max-width: 640px) {
+		nav {
+			display: grid;
+			grid-template-columns: 1fr auto;
+			grid-template-areas: 'brand toggle' 'links links';
+			gap: 0.5rem;
+			padding: 0.75rem 0 0.5rem;
+		}
+		.brand {
+			grid-area: brand;
+		}
+		nav > :global(button) {
+			grid-area: toggle;
+		}
+		.links {
+			grid-area: links;
+			display: flex;
+			gap: 1.1rem;
+			overflow-x: auto;
+			white-space: nowrap;
+			scrollbar-width: none;
+			margin: 0 -1.25rem;
+			padding: 0.25rem 1.25rem;
+		}
+		:global(body) {
+			font-size: 15px;
+		}
+		:global(.lead) {
+			font-size: 1.05rem;
+		}
+		:global(h2) {
+			font-size: 1.35rem;
+		}
+		:global(pre) {
+			padding: 0.8rem 0.9rem;
+			font-size: 0.82em;
+			margin-left: -0.25rem;
+			margin-right: -0.25rem;
+		}
+	}
 	.brand {
 		display: flex;
 		align-items: center;
@@ -171,5 +218,10 @@
 		padding: 1rem 1.2rem;
 		overflow-x: auto;
 		line-height: 1.5;
+	}
+	/* Highlighted at build time (#lib/server/highlight.ts): each token carries
+	   its two colours as --shiki-light and --shiki-dark. */
+	:global(pre[data-lang] span) {
+		color: light-dark(var(--shiki-light), var(--shiki-dark));
 	}
 </style>
