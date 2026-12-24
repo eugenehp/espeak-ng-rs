@@ -23,11 +23,48 @@ let dataUrl: URL;
 /** The top level of `/data`; dictionaries are added as voices need them. */
 const root = new Map<string, Inode>();
 
+/**
+ * `fetch`, retried with backoff when the server is briefly unavailable (a 5xx
+ * or 429, as a static host may answer a burst of requests) or the network
+ * drops; other failures are final.
+ */
+async function fetchRetry(url: string | URL, label: string): Promise<globalThis.Response> {
+	const delays = [250, 750, 2000, 4000];
+	for (let attempt = 0; ; attempt++) {
+		let res: globalThis.Response | undefined;
+		try {
+			res = await fetch(url);
+		} catch (err) {
+			if (attempt >= delays.length) throw new Error(`${label}: ${(err as Error).message}`);
+		}
+		if (res?.ok) return res;
+		const transient = !res || res.status >= 500 || res.status === 429;
+		if (!transient || attempt >= delays.length) throw new Error(`${label}: HTTP ${res?.status}`);
+		await new Promise((r) => setTimeout(r, delays[attempt]));
+	}
+}
+
 async function fetchBytes(rel: string): Promise<Uint8Array> {
-	const res = await fetch(new URL(rel, dataUrl));
-	if (!res.ok) throw new Error(`${rel}: HTTP ${res.status}`);
+	const res = await fetchRetry(new URL(rel, dataUrl), rel);
 	return new Uint8Array(await res.arrayBuffer());
 }
+
+/** `f` over `items`, at most `limit` at a time, results in order. */
+async function pool<T, R>(items: T[], limit: number, f: (item: T) => Promise<R>): Promise<R[]> {
+	const out = new Array<R>(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await f(items[i]);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	return out;
+}
+
+/** Data files fetched at once: hundreds together can make a static host refuse some. */
+const FETCHES_AT_ONCE = 8;
 
 /** Turn `a/b/c` paths and their contents into nested WASI directories. */
 function tree(files: [string, Uint8Array][]): Map<string, Inode> {
@@ -55,13 +92,15 @@ function tree(files: [string, Uint8Array][]): Map<string, Inode> {
 async function init(wasmUrl: string, manifestUrl: string): Promise<Manifest> {
 	dataUrl = new URL('.', manifestUrl);
 	const [mod, man] = await Promise.all([
-		WebAssembly.compileStreaming(fetch(wasmUrl)),
-		fetch(manifestUrl).then((r) => r.json() as Promise<Manifest>)
+		WebAssembly.compileStreaming(fetchRetry(wasmUrl, 'espeak-ng-web.wasm')),
+		fetchRetry(manifestUrl, 'manifest.json').then((r) => r.json() as Promise<Manifest>)
 	]);
 	module = mod;
 	manifest = man;
-	const files = await Promise.all(
-		manifest.shared.map(async (rel) => [rel, await fetchBytes(rel)] as [string, Uint8Array])
+	const files = await pool(
+		manifest.shared,
+		FETCHES_AT_ONCE,
+		async (rel) => [rel, await fetchBytes(rel)] as [string, Uint8Array]
 	);
 	for (const [name, inode] of tree(files)) root.set(name, inode);
 	return manifest;
