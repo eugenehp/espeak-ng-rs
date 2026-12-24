@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Each clause has its own intonation, as in C.** The port laid one tune
+  over the whole text, so a sentence's pitch depended on the sentences after
+  it; now every clause takes the tune its punctuation picks (statement,
+  comma, question, exclamation), and a clause's last phoneme no longer sees
+  the next clause's first one as a neighbour. Multi-clause audio changes —
+  its pitch contour tracks C eSpeak NG's far more closely (mean correlation
+  0.11 → 0.31 over a 13-text, 10-language set) — and, like C's, a sentence
+  now sounds the same whatever text follows it. Single-clause audio is
+  unchanged.
+
 ### Added
+
+- **`synth_streaming` no longer waits for the whole text.** It translates
+  and renders a run of sentences at a time, so the first chunk comes after
+  the first sentence however long the text is (about 45 ms natively for 1
+  or 16 000 sentences, where 4 000 took 2.2 s). The chunks still add up to
+  `synth()` exactly.
 
 - **Word events, C-shaped, in the library and the CLI.** `SynthEvent` gains
   C `espeak_EVENT`'s `length` (source word length in bytes, `Word` events
@@ -33,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over the utterance. `--word-events` therefore also works with `-m`.
 
 ### Fixed
+
+- Translating long texts no longer slows down quadratically: three passes
+  that added or moved stress marks shifted every later code once per mark.
+  Output is byte-identical; 4 000 sentences translate in a quarter of the
+  time.
 
 - A trailing clause boundary (the final `.`/`?`) no longer emits a phantom
   `Sentence` + `Word` event pair starting in the end-of-utterance silence

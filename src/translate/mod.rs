@@ -1920,6 +1920,71 @@ fn portuguese_number_word(token: &NumberToken) -> Option<String> {
 /// `$textmode` replacement is re-translated without passing through that loop,
 /// so Italian's `€ simbolo dell’euro` keeps its curly apostrophe and reads as
 /// two words (`s'imbolo d'El 'EURo`), not one.
+/// Split `text` into runs of whole sentences: the first sentence, then runs
+/// of at least `run_bytes`.  A run ends only where every reading of the text
+/// ends a sentence — a lone `.`, `!` or `?` right after a letter, then
+/// spaces, then a capital (or a letter of a script without case).  That is
+/// stricter than C's `ReadClause`, which a dot after a number, a Roman
+/// numeral or a run of dots may not end, and which a lower-case word after a
+/// dot always continues; so a run never cuts a clause.  Text with no such end
+/// is one run.
+pub(crate) fn sentence_runs(text: &str, run_bytes: usize) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = 0usize;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut k = 0usize;
+    while k < chars.len() {
+        let (_, c) = chars.at(k);
+        k += 1;
+        if !matches!(c, '.' | '!' | '?') {
+            continue;
+        }
+        // Right after a letter, ending a word that isn't a Roman numeral (or
+        // a number) when the mark is a dot.
+        let word: String = chars
+            .get(..k - 1)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .map(|&(_, c)| c)
+            .take_while(|c| c.is_alphanumeric())
+            .collect();
+        let Some(last) = word.chars().next() else {
+            continue;
+        };
+        if !last.is_alphabetic()
+            || c == '.'
+                && (word.chars().any(|c| c.is_numeric())
+                    || word.chars().all(|c| "IVXLCDM".contains(c)))
+        {
+            continue;
+        }
+        // Then spaces…
+        let mut j = k;
+        while chars.get(j).is_some_and(|&(_, c)| c.is_whitespace()) {
+            j += 1;
+        }
+        if j == k {
+            continue;
+        }
+        // …then a capital, or a letter that has no case.
+        let Some(&(next_at, next)) = chars.get(j) else {
+            continue;
+        };
+        if !(next.is_uppercase() || next.is_alphabetic() && !next.is_lowercase()) {
+            continue;
+        }
+        if runs.is_empty() || next_at - start >= run_bytes {
+            runs.push(start..next_at);
+            start = next_at;
+        }
+    }
+    if start < text.len() || runs.is_empty() {
+        runs.push(start..text.len());
+    }
+    runs
+}
+
 fn normalize_apostrophes(text: &str) -> std::borrow::Cow<'_, str> {
     const SMART: [char; 4] = ['\u{2019}', '\u{00B4}', '\u{2032}', '\u{0092}'];
     if !text.chars().any(|c| SMART.contains(&c)) {
@@ -12113,47 +12178,53 @@ impl Translator {
     /// needs: the tokens have been through fifteen rewriting passes by the time
     /// they are translated, so the mapping can only be taken from the pipeline
     /// itself.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "indices are bounded by the loops over these lists"
-    )]
     pub(crate) fn translate_to_codes_tracked(
         &self,
         text: &str,
         allow_switch: bool,
         track: Option<&mut Vec<TokenCodes>>,
     ) -> Result<Vec<PhonemeCode>> {
-        let lang = &self.options.lang;
+        self.translate_to_codes_with(text, allow_switch, track, None)
+    }
+
+    /// A long text's sentences in runs, for translating a run at a time
+    /// ([`translate_run`](Self::translate_run)), with the number grammar the
+    /// whole text reads by.  The runs together give exactly the codes
+    /// [`translate_to_codes`](Self::translate_to_codes) gives all at once: a
+    /// run ends only where a sentence certainly does (see [`sentence_runs`]),
+    /// and nothing in a clause is read from the text after it.  The first run
+    /// is the first sentence, so its codes are ready soonest; then each is at
+    /// least `run_bytes` long.
+    pub(crate) fn sentence_runs(
+        &self,
+        text: &str,
+        run_bytes: usize,
+    ) -> Result<(NumberGrammar, Vec<std::ops::Range<usize>>)> {
         let data = self.data()?;
-        let (dict, phdata, stress_opts) = (&data.dict, &data.phdata, &data.stress_opts);
-        let saved_dir = DATA_DIR.with(|d| d.replace(Some(self.data_dir.clone())));
-        struct RestoreDir(Option<std::path::PathBuf>);
-        impl Drop for RestoreDir {
-            fn drop(&mut self) {
-                let dir = self.0.take();
-                DATA_DIR.with(|d| *d.borrow_mut() = dir);
-            }
-        }
-        let _restore_dir = RestoreDir(saved_dir);
-        STALE_TABLE.with(|t| *t.borrow_mut() = None);
+        let grammar = self.text_number_grammar(&normalize_apostrophes(text), &data.dict);
+        Ok((grammar, sentence_runs(text, run_bytes)))
+    }
 
-        // Capital-letter indication before a capitalised word (C `option_capitals`):
-        //   `-k 1` → the `phonCAPITAL` *sound* (short pause + capital phoneme),
-        //   `-k 2` → the spoken "capital" announcement (dict `_cap`).
-        // Empty when disabled.
-        let cap_codes: Vec<u8> = match self.options.capitals {
-            1 => vec![
-                crate::phoneme::PHON_PAUSE_SHORT,
-                crate::phoneme::PHON_CAPITAL,
-            ],
-            2 => word_to_phonemes("_cap", dict, phdata, stress_opts, &self.options).phonemes,
-            _ => Vec::new(),
-        };
+    /// Translate one of [`sentence_runs`](Self::sentence_runs)' runs.
+    pub(crate) fn translate_run(
+        &self,
+        text: &str,
+        run: std::ops::Range<usize>,
+        grammar: &NumberGrammar,
+    ) -> Result<Vec<PhonemeCode>> {
+        self.translate_to_codes_with(text.get(run).unwrap_or_default(), true, None, Some(grammar))
+    }
 
-        let text = normalize_apostrophes(text);
-        let mut grammar = std::borrow::Cow::Borrowed(&self.options.number_grammar);
+    /// The number grammar `text` reads by: the options' own, with the number
+    /// symbols the dictionary names and the ordinal suffixes it knows, where
+    /// any of them appear in the text.
+    fn text_number_grammar(
+        &self,
+        text: &str,
+        dict: &crate::dictionary::Dictionary,
+    ) -> NumberGrammar {
+        let mut grammar = self.options.number_grammar.clone();
         if text.contains(is_dict_number_symbol) {
-            let grammar = grammar.to_mut();
             grammar.powers_as_digits = true;
             let mut symbols: Vec<char> =
                 text.chars().filter(|&c| is_dict_number_symbol(c)).collect();
@@ -12186,8 +12257,56 @@ impl Translator {
             }
         }
         if !suffixes.is_empty() {
-            grammar.to_mut().ordinal_suffixes = suffixes;
+            grammar.ordinal_suffixes = suffixes;
         }
+        grammar
+    }
+
+    /// [`translate_to_codes_tracked`](Self::translate_to_codes_tracked), with
+    /// the number grammar given when the text is one run of a longer one.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "indices are bounded by the loops over these lists"
+    )]
+    fn translate_to_codes_with(
+        &self,
+        text: &str,
+        allow_switch: bool,
+        track: Option<&mut Vec<TokenCodes>>,
+        run_grammar: Option<&NumberGrammar>,
+    ) -> Result<Vec<PhonemeCode>> {
+        let lang = &self.options.lang;
+        let data = self.data()?;
+        let (dict, phdata, stress_opts) = (&data.dict, &data.phdata, &data.stress_opts);
+        let saved_dir = DATA_DIR.with(|d| d.replace(Some(self.data_dir.clone())));
+        struct RestoreDir(Option<std::path::PathBuf>);
+        impl Drop for RestoreDir {
+            fn drop(&mut self) {
+                let dir = self.0.take();
+                DATA_DIR.with(|d| *d.borrow_mut() = dir);
+            }
+        }
+        let _restore_dir = RestoreDir(saved_dir);
+        STALE_TABLE.with(|t| *t.borrow_mut() = None);
+
+        // Capital-letter indication before a capitalised word (C `option_capitals`):
+        //   `-k 1` → the `phonCAPITAL` *sound* (short pause + capital phoneme),
+        //   `-k 2` → the spoken "capital" announcement (dict `_cap`).
+        // Empty when disabled.
+        let cap_codes: Vec<u8> = match self.options.capitals {
+            1 => vec![
+                crate::phoneme::PHON_PAUSE_SHORT,
+                crate::phoneme::PHON_CAPITAL,
+            ],
+            2 => word_to_phonemes("_cap", dict, phdata, stress_opts, &self.options).phonemes,
+            _ => Vec::new(),
+        };
+
+        let text = normalize_apostrophes(text);
+        let grammar = match run_grammar {
+            Some(g) => std::borrow::Cow::Borrowed(g),
+            None => std::borrow::Cow::Owned(self.text_number_grammar(&text, dict)),
+        };
         let mut tokens = tokenize_opts(&text, &grammar);
         suppress_abbreviation_periods(
             &mut tokens,
@@ -14533,6 +14652,10 @@ fn promote_stress_in_unstressed_clauses(
             .map(|&v| (v, crate::phoneme::PHON_STRESS_D)),
     );
     marks.sort_unstable();
+    // The marks to add go in together at the end (see `insert_all`).  A mark
+    // only reads the codes before its own vowel, which the inserts after it
+    // don't move, so the decisions are the same.
+    let mut added: Vec<(usize, u8)> = Vec::new();
     for &(v, mark) in marks.iter().rev() {
         // Replace the vowel's own (secondary / diminished) mark, or add one.
         let prev = codes
@@ -14552,15 +14675,23 @@ fn promote_stress_in_unstressed_clauses(
             {
                 codes.set_code(k, mark);
             }
-            _ => codes.insert(
+            _ => added.push((v, mark)),
+        }
+    }
+    // Gathered last first; two at one vowel go in in `marks`' order.
+    added.reverse();
+    insert_all(
+        codes,
+        added.into_iter().map(|(v, mark)| {
+            (
                 v,
                 PhonemeCode {
                     code: mark,
                     ..Default::default()
                 },
-            ),
-        }
-    }
+            )
+        }),
+    );
 }
 
 /// C's `TranslateWord2` gives a stress code's level to the next vowel of the
@@ -14572,7 +14703,7 @@ fn promote_stress_in_unstressed_clauses(
 /// per code) moves with it.  A mark with no vowel after it in its word is left
 /// where it is.
 fn stress_marks_to_their_vowels(
-    codes: &mut Vec<PhonemeCode>,
+    codes: &mut [PhonemeCode],
     from_dict: &mut Vec<bool>,
     phdata: &PhonemeData,
 ) {
@@ -14615,11 +14746,22 @@ fn stress_marks_to_their_vowels(
             first = false;
         }
     }
+    // Each move takes the mark from `i` to just before `k`: a rotation of
+    // `i..k`, which is `remove(i)` then `insert(k - 1)` without shifting the
+    // whole rest of a long text's codes, once per mark.
     for &(i, k) in moves.iter().rev() {
-        let mark = codes.remove(i);
-        codes.insert(k - 1, mark);
-        let flag = from_dict.remove(i);
-        from_dict.insert(k - 1, flag);
+        if let Some(run) = codes.get_mut(i..k) {
+            run.rotate_left(1);
+        }
+        let len = from_dict.len();
+        match from_dict.get_mut(i..k) {
+            Some(run) => run.rotate_left(1),
+            None if i < len => {
+                let flag = from_dict.remove(i);
+                from_dict.insert((k - 1).min(len - 1), flag);
+            }
+            None => {}
+        }
     }
 }
 
@@ -15120,6 +15262,8 @@ fn diminish_next_unstressed(
             }
         }
     }
+    // The marks to add go in together at the end (see `insert_all`).
+    let mut added: Vec<usize> = Vec::new();
     for &v in marks.iter().rev() {
         let prev = codes
             .get(..v)
@@ -15133,18 +15277,43 @@ fn diminish_next_unstressed(
             {
                 codes.set_code(k, crate::phoneme::PHON_STRESS_D);
             }
-            _ => {
-                codes.insert(
-                    v,
-                    PhonemeCode {
-                        code: crate::phoneme::PHON_STRESS_D,
-                        ..Default::default()
-                    },
-                );
-                from_dict.insert(v.min(from_dict.len()), false);
-            }
+            _ => added.push(v),
         }
     }
+    added.reverse();
+    if from_dict.len() >= codes.len() {
+        insert_all(from_dict, added.iter().map(|&v| (v, false)));
+    } else {
+        // Short flags: each goes in at most at their end, as it is then.
+        for &v in added.iter().rev() {
+            from_dict.insert(v.min(from_dict.len()), false);
+        }
+    }
+    let mark = PhonemeCode {
+        code: crate::phoneme::PHON_STRESS_D,
+        ..Default::default()
+    };
+    insert_all(codes, added.into_iter().map(|v| (v, mark.clone())));
+}
+
+/// Insert `items` into `v` in one pass, their positions into `v` as it is
+/// now, ascending: the result of inserting each in place, the last first.
+/// Inserting one at a time shifts the rest of a long text's codes once per
+/// item; the passes that add a mark here and there gather them for this.
+fn insert_all<T>(v: &mut Vec<T>, items: impl IntoIterator<Item = (usize, T)>) {
+    let mut items = items.into_iter().peekable();
+    if items.peek().is_none() {
+        return;
+    }
+    let old = std::mem::take(v);
+    v.reserve(old.len());
+    for (j, x) in old.into_iter().enumerate() {
+        while let Some((_, item)) = items.next_if(|&(at, _)| at <= j) {
+            v.push(item);
+        }
+        v.push(x);
+    }
+    v.extend(items.map(|(_, item)| item));
 }
 
 /// `stress_levels` marker for a code that is not a vowel.
@@ -16644,6 +16813,53 @@ pub enum CodeMarker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentence_runs_end_only_where_a_sentence_surely_does() {
+        let ends = |text: &str| -> Vec<String> {
+            sentence_runs(text, 0)
+                .into_iter()
+                .map(|r| text[r].to_string())
+                .collect()
+        };
+        assert_eq!(
+            ends("One. Two! Three? Four"),
+            ["One. ", "Two! ", "Three? ", "Four"]
+        );
+        // A lower-case word after a dot continues the clause; so does a dot
+        // after a number or a Roman numeral, or one of a run of marks.
+        assert_eq!(
+            ends("St. James St. in town."),
+            ["St. ", "James St. in town."]
+        );
+        assert_eq!(
+            ends("Am 3. Mai. Ludwig XIV. War da."),
+            ["Am 3. Mai. ", "Ludwig XIV. War da."]
+        );
+        assert_eq!(ends("Wait... What?! No."), ["Wait... What?! No."]);
+        assert_eq!(ends("\"Stop.\" He left."), ["\"Stop.\" He left."]);
+        // A script without case still has its sentences.
+        assert_eq!(ends("שלום. מה שלומך?"), ["שלום. ", "מה שלומך?"]);
+        // After the first sentence, runs gather sentences up to a length.
+        assert_eq!(
+            sentence_runs("A b. C d. E f. G h.", 9),
+            [0..5, 5..15, 15..19]
+        );
+        let empty = sentence_runs("", 9);
+        assert!(empty.len() == 1 && empty.iter().all(|r| r.is_empty()));
+    }
+
+    #[test]
+    fn insert_all_is_inserting_each_from_the_last() {
+        let mut v = vec!['a', 'b', 'c'];
+        insert_all(&mut v, [(0, 'x'), (1, 'y'), (1, 'z'), (3, 'w')]);
+        let mut w = vec!['a', 'b', 'c'];
+        for (at, c) in [(0, 'x'), (1, 'y'), (1, 'z'), (3, 'w')].into_iter().rev() {
+            w.insert(at, c);
+        }
+        assert_eq!(v, w);
+        assert_eq!(v, ['x', 'a', 'y', 'z', 'b', 'c', 'w']);
+    }
 
     /// Regression guard for the C `SelectTranslator()` "missing break" bug class
     /// (upstream #2476): assert each language's number grammar is its *own*, with

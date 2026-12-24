@@ -44,6 +44,11 @@ use crate::phoneme::PhonemeData;
 use crate::synthesize::{PcmBuffer, Synthesizer, VoiceParams};
 use crate::translate::{default_data_dir, normalize_voice_tag, Translator};
 
+/// How much text, after the first sentence, `synth_streaming` translates
+/// before rendering it: enough that the per-run setup doesn't count, small
+/// enough that rendering keeps close behind.
+const STREAM_RUN_BYTES: usize = 1500;
+
 /// Controls formatting of IPA returned by [`EspeakNg::text_to_phonemes_with_options`].
 ///
 /// The default preserves the output format of [`EspeakNg::text_to_phonemes`].
@@ -861,13 +866,22 @@ impl EspeakNg {
         )
         .map_err(|_| Error::VoiceNotFound(self.voice_spec.effective_lang().to_string()))?;
 
-        let mut codes = translator.translate_to_codes(text)?;
-        crate::translate::lend_switched_phonemes(
-            &mut codes,
-            &mut phdata,
-            &self.data_dir,
-            &translator.options.lang,
-        );
+        // A run of sentences at a time, as [`synth_streaming`] reads it, so
+        // the two agree sample for sample.
+        //
+        // [`synth_streaming`]: Self::synth_streaming
+        let (grammar, runs) = translator.sentence_runs(text, STREAM_RUN_BYTES)?;
+        let mut codes = Vec::new();
+        for run in runs {
+            let mut run_codes = translator.translate_run(text, run, &grammar)?;
+            crate::translate::lend_switched_phonemes(
+                &mut run_codes,
+                &mut phdata,
+                &self.data_dir,
+                &translator.options.lang,
+            );
+            codes.append(&mut run_codes);
+        }
         // Inline embedded commands (`\x01…P/S/A`) adjust the utterance levels.
         let voice = self.make_voice_params_levels(self.rate, self.pitch, self.volume);
         let synth = Synthesizer::new(voice);
@@ -1311,7 +1325,9 @@ impl EspeakNg {
     /// The callback receives `(samples, is_final)` and returns `true` to stop.
     /// Concatenating every chunk gives exactly what [`synth`](Self::synth)
     /// returns, so this is a pure latency win: the first audio is ready after
-    /// the first clause rather than after the last.  Returns the sample rate.
+    /// the first clause rather than after the last.  The text is translated a
+    /// run of sentences at a time as well, so how soon the first chunk comes
+    /// doesn't depend on how long the text is.  Returns the sample rate.
     ///
     /// Falls back to a single final chunk when the text needs the non-streaming
     /// path (sound icons or SSML markup, which splice audio out of order).
@@ -1351,16 +1367,27 @@ impl EspeakNg {
         )
         .map_err(|_| Error::VoiceNotFound(self.voice_spec.effective_lang().to_string()))?;
 
-        let mut codes = translator.translate_to_codes(text)?;
-        crate::translate::lend_switched_phonemes(
-            &mut codes,
-            &mut phdata,
-            &self.data_dir,
-            &translator.options.lang,
-        );
+        // Translate and render a run of sentences at a time: the first clause
+        // plays after translating only the first sentence, however long the
+        // text.  Each clause sounds the same whatever follows it, so this is
+        // still exactly what `synth` gives.
         let synth =
             Synthesizer::new(self.make_voice_params_levels(self.rate, self.pitch, self.volume));
-        synth.synthesize_codes_streaming(&codes, &phdata, &mut callback)?;
+        let (grammar, runs) = translator.sentence_runs(text, STREAM_RUN_BYTES)?;
+        let mut parts = crate::synthesize::PartRenderer::new(&synth);
+        for run in runs {
+            let mut codes = translator.translate_run(text, run, &grammar)?;
+            crate::translate::lend_switched_phonemes(
+                &mut codes,
+                &mut phdata,
+                &self.data_dir,
+                &translator.options.lang,
+            );
+            if parts.feed(&codes, &phdata, &mut callback)? {
+                return Ok(rate);
+            }
+        }
+        parts.finish(&mut callback);
         Ok(rate)
     }
 

@@ -179,3 +179,74 @@ fn parallel_batch_matches_sequential() {
         assert_eq!(*pcm, expected, "parallel result differs for {t:?}");
     }
 }
+
+/// A long text is translated and rendered a run of sentences at a time, so the
+/// first clause doesn't wait for the rest — and the chunks still add up to
+/// `synth()` exactly, across runs, abbreviations, ordinals and languages.
+#[test]
+fn long_text_streams_in_runs_and_matches_buffered_synth() {
+    let english = "Dr. Smith lives on St. James St. in the U.S. He paid $5.50! \
+        Chapter IV. The end? J. R. R. Tolkien wrote it. "
+        .repeat(30);
+    let german = "Am 3. Mai kommt er. Ludwig XIV. War König. Das ist gut! ".repeat(40);
+    let french = "M. Dupont est là. Il fait beau aujourd'hui, n'est-ce pas? Oui! ".repeat(40);
+    for (voice, text) in [("en-us", english), ("de", german), ("fr-fr", french)] {
+        let e = EspeakNg::with_data_dir(voice, Path::new("espeak-ng-data")).expect("engine");
+        let mut streamed = Vec::new();
+        let mut chunks = 0;
+        e.synth_streaming(&text, |samples, _| {
+            chunks += 1;
+            streamed.extend_from_slice(samples);
+            false
+        })
+        .expect("stream");
+        let (buffered, _) = e.synth(&text).expect("synth");
+        assert!(chunks > 50, "{voice}: a long text streams clause by clause");
+        assert_eq!(
+            streamed, buffered,
+            "{voice}: streaming must not change the audio"
+        );
+        // …and the runs translate as the whole text does.
+        let (whole, _, _) = e.synth_with_events(&text).expect("events");
+        assert_eq!(
+            buffered, whole,
+            "{voice}: run-by-run translation changed the audio"
+        );
+    }
+}
+
+/// As in C, which translates and renders a clause at a time, a sentence sounds
+/// the same whatever text follows it — its intonation and its last phoneme's
+/// neighbours are its own.
+#[test]
+fn a_sentence_sounds_the_same_whatever_follows() {
+    for (voice, first, rest) in [
+        (
+            "en-us",
+            "Hello there.",
+            " This is the second test, isn't it? Read it.",
+        ),
+        (
+            "de",
+            "Guten Morgen.",
+            " Wie geht es dir heute? Das ist gut, danke!",
+        ),
+        (
+            "fr-fr",
+            "Bonjour tout le monde.",
+            " Il fait beau aujourd'hui, n'est-ce pas?",
+        ),
+    ] {
+        let e = EspeakNg::with_data_dir(voice, Path::new("espeak-ng-data")).expect("engine");
+        let mut alone = e.synth(first).expect("synth").0;
+        while alone.last() == Some(&0) {
+            alone.pop();
+        }
+        let whole = e.synth(&format!("{first}{rest}")).expect("synth").0;
+        assert_eq!(
+            whole.get(..alone.len()),
+            Some(&alone[..]),
+            "{voice}: {first:?} changed with text after it"
+        );
+    }
+}

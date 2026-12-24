@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { asset } from '$app/paths';
-	import { Engine, type Manifest } from './engine';
+	import { Cancelled, Engine, type Manifest } from './engine';
+	import { StreamPlayer } from './player';
 
 	const samples: { voice: string; label: string; text: string }[] = [
 		{ voice: 'en-us', label: 'English', text: 'Hello! This voice is running entirely in your browser, compiled from Rust to WebAssembly.' },
@@ -28,8 +29,16 @@
 	let error = $state('');
 	let ipa = $state('');
 	let audioUrl = $state('');
+	let audioName = $state('espeak-ng-rs.wav');
 	let timing = $state('');
-	let player = $state<HTMLAudioElement>();
+	let audioEl = $state<HTMLAudioElement>();
+	/** Play each clause as it is rendered, rather than after the whole text. */
+	let streaming = $state(true);
+	/** Plays the streamed clauses; set until the last has played. */
+	let live = $state<StreamPlayer>();
+	let paused = $state(false);
+	/** The run in progress, so "Speak again" can wait for it to wind down. */
+	let running: Promise<void> = Promise.resolve();
 
 	onMount(() => {
 		// `?voice=de&text=…`, as the languages page links here.
@@ -51,34 +60,177 @@
 			.catch((e: Error) => (loadError = e.message));
 		return () => {
 			engine?.terminate();
+			silence();
 			if (audioUrl) URL.revokeObjectURL(audioUrl);
 		};
 	});
 
 	const options = () => ({ voice, variant, rate, pitch, text });
 
-	async function speak() {
-		if (!engine || busy) return;
+	/** The `fmt ` facts and length of a PCM WAV, walking its chunks rather than assuming a 44-byte header. */
+	function wavInfo(buf: ArrayBuffer) {
+		const v = new DataView(buf);
+		const tag = (o: number) => String.fromCharCode(v.getUint8(o), v.getUint8(o + 1), v.getUint8(o + 2), v.getUint8(o + 3));
+		if (buf.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('not a WAV file');
+		let fmt: { sampleRate: number; channels: number; bits: number } | undefined;
+		for (let o = 12; o + 8 <= buf.byteLength; ) {
+			const id = tag(o);
+			const size = v.getUint32(o + 4, true);
+			if (id === 'fmt ') {
+				fmt = { channels: v.getUint16(o + 10, true), sampleRate: v.getUint32(o + 12, true), bits: v.getUint16(o + 22, true) };
+			} else if (id === 'data' && fmt) {
+				const bytes = Math.min(size, buf.byteLength - o - 8);
+				return { ...fmt, seconds: bytes / (fmt.sampleRate * fmt.channels * (fmt.bits / 8)) };
+			}
+			o += 8 + size + (size & 1); // chunks are word aligned
+		}
+		throw new Error('WAV file has no audio data');
+	}
+
+	/** `espeak-ng-rs-en-us-hello-world.wav`, from the first few words spoken. */
+	function wavName(o: ReturnType<typeof options>) {
+		const words = o.text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.slice(0, 4).join('-').slice(0, 40);
+		return ['espeak-ng-rs', o.voice, words].filter(Boolean).join('-') + '.wav';
+	}
+
+	/** A canonical 16-bit mono PCM WAV of `chunks`, as the engine's own `wav` mode writes. */
+	function makeWav(chunks: Int16Array[], sampleRate: number): ArrayBuffer {
+		const bytes = chunks.reduce((n, c) => n + c.byteLength, 0);
+		const buf = new ArrayBuffer(44 + bytes);
+		const v = new DataView(buf);
+		const ascii = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+		ascii(0, 'RIFF');
+		v.setUint32(4, 36 + bytes, true);
+		ascii(8, 'WAVEfmt ');
+		v.setUint32(16, 16, true);
+		v.setUint16(20, 1, true); // PCM
+		v.setUint16(22, 1, true); // mono
+		v.setUint32(24, sampleRate, true);
+		v.setUint32(28, sampleRate * 2, true);
+		v.setUint16(32, 2, true);
+		v.setUint16(34, 16, true);
+		ascii(36, 'data');
+		v.setUint32(40, bytes, true);
+		let at = 44;
+		for (const c of chunks) {
+			for (let i = 0; i < c.length; i++, at += 2) v.setInt16(at, c[i], true);
+		}
+		return buf;
+	}
+
+	/** Stop the streamed playback. */
+	function silence() {
+		live?.close();
+		live = undefined;
+		paused = false;
+	}
+
+	/** Pause or resume the streamed playback; synthesis carries on either way. */
+	async function togglePause() {
+		if (!live) return;
+		await (paused ? live.resume() : live.pause());
+		paused = live?.paused ?? false;
+	}
+
+	/** Play the streamed audio again from the start, keeping up with what is still being made. */
+	function fromStart() {
+		live?.restart();
+		paused = false;
+	}
+
+	/** The Stop button: silence the playback and cancel whatever the engine is still doing. */
+	function stop() {
+		if (busy) engine?.cancel();
+		silence();
+	}
+
+	/**
+	 * Stream `opts`, playing each clause back to back as it arrives, and return
+	 * the whole utterance as a WAV, or as much as was rendered if it was
+	 * stopped. Must be called straight from the click, as browsers only let a
+	 * user gesture start an `AudioContext`.
+	 */
+	async function streamWav(e: Engine, opts: ReturnType<typeof options>) {
+		const out = new StreamPlayer();
+		live = out;
+		out.onended = () => live === out && silence();
+		const chunks: Int16Array[] = [];
+		let sampleRate = 22050;
+		let firstMs: number | undefined;
+		let ms: number | undefined;
+		const r = await e
+			.stream(opts, (pcm, rate, chunkMs) => {
+				ms = chunkMs;
+				chunks.push(pcm);
+				sampleRate = rate;
+				if (pcm.length) firstMs ??= chunkMs;
+				if (live === out) out.push(pcm, rate);
+			})
+			.catch(ignoreCancelled);
+		out.finish();
+		return { wav: makeWav(chunks, sampleRate), ms: r?.ms ?? ms ?? 0, firstMs, stopped: !r };
+	}
+
+	const ignoreCancelled = (e: unknown) => {
+		if (e instanceof Cancelled) return undefined;
+		throw e;
+	};
+
+	function speak() {
+		if (engine && !busy) running = run(engine);
+	}
+
+	/** Stop whatever is playing or being made, and speak the text again with the settings as they are now. */
+	async function speakAgain() {
+		stop();
+		await running;
+		speak();
+	}
+
+	async function run(engine: Engine) {
 		busy = true;
 		error = '';
+		silence();
 		try {
-			const [a, p] = [await engine.wav(options()), await engine.ipa(options())];
+			const opts = options();
+			const stream = streaming;
+			const a = stream
+				? await streamWav(engine, opts)
+				: { ...(await engine.wav(opts)), firstMs: undefined, stopped: false };
+			const info = wavInfo(a.wav);
+			// Stopped before any audio: a plain stop, leaving the last result up.
+			if (a.stopped && !info.seconds) throw new Cancelled();
+			// Stopping while the IPA renders keeps the audio already made.
+			const p = a.stopped ? undefined : await engine.ipa(opts).catch(ignoreCancelled);
 			if (audioUrl) URL.revokeObjectURL(audioUrl);
 			audioUrl = URL.createObjectURL(new Blob([a.wav], { type: 'audio/wav' }));
-			ipa = p.ipa;
-			const seconds = (a.wav.byteLength - 44) / 2 / 22050;
-			timing = `${seconds.toFixed(2)} s of audio synthesized in ${a.ms.toFixed(0)} ms`;
-			await tick();
-			player?.play().catch(() => {});
+			audioName = wavName(opts);
+			ipa = p?.ipa ?? '';
+			const format =
+				`${info.sampleRate / 1000} kHz, ${info.bits}-bit` +
+				(info.channels === 1 ? ' mono' : `, ${info.channels} ch`);
+			timing = a.stopped
+				? `stopped after ${info.seconds.toFixed(2)} s of audio (${format}) in ${a.ms.toFixed(0)} ms`
+				: `${info.seconds.toFixed(2)} s of audio (${format}) synthesized in ${a.ms.toFixed(0)} ms` +
+					(a.firstMs === undefined ? '' : `, first audio after ${a.firstMs.toFixed(0)} ms`);
+			if (!stream) {
+				await tick();
+				audioEl?.play().catch(() => {});
+			}
 		} catch (e) {
-			error = (e as Error).message;
+			silence();
+			if (e instanceof Cancelled) timing = 'stopped';
+			else error = (e as Error).message;
 		} finally {
 			busy = false;
 		}
 	}
 
-	async function transcribe() {
-		if (!engine || busy) return;
+	function transcribe() {
+		if (engine && !busy) running = runIpa(engine);
+	}
+
+	async function runIpa(engine: Engine) {
 		busy = true;
 		error = '';
 		try {
@@ -86,7 +238,8 @@
 			ipa = p.ipa;
 			timing = `transcribed in ${p.ms.toFixed(0)} ms`;
 		} catch (e) {
-			error = (e as Error).message;
+			if (e instanceof Cancelled) timing = 'stopped';
+			else error = (e as Error).message;
 		} finally {
 			busy = false;
 		}
@@ -107,7 +260,7 @@
 		{/each}
 	</div>
 
-	<textarea bind:value={text} rows="4" aria-label="Text to speak" spellcheck="false" dir="auto"></textarea>
+	<textarea bind:value={text} readonly={busy} rows="4" aria-label="Text to speak" spellcheck="false" dir="auto"></textarea>
 
 	<div class="controls">
 		<label>
@@ -142,18 +295,37 @@
 	</div>
 
 	<div class="actions">
-		<button type="button" class="primary" onclick={speak} disabled={!manifest || busy || !text.trim()}>
-			{busy ? 'Working…' : 'Speak'}
+		<button
+			type="button"
+			class="primary"
+			onclick={busy || live ? speakAgain : speak}
+			disabled={!manifest || !text.trim()}
+			title={busy || live ? 'Start over with the current voice, rate and pitch' : undefined}
+		>
+			{busy || live ? 'Speak again' : 'Speak'}
 		</button>
 		<button type="button" onclick={transcribe} disabled={!manifest || busy || !text.trim()}>Show IPA</button>
+		{#if live}
+			<button type="button" onclick={togglePause} aria-pressed={paused}>{paused ? 'Resume' : 'Pause'}</button>
+			<button type="button" onclick={fromStart} title="Play again from the beginning">From start</button>
+		{/if}
+		{#if busy || live}
+			<button type="button" onclick={stop}>Stop</button>
+		{/if}
+		<label class="toggle" title="Play each clause as soon as it is rendered">
+			<input type="checkbox" bind:checked={streaming} disabled={busy} />
+			Stream
+		</label>
 		{#if audioUrl}
-			<a class="button" href={audioUrl} download="espeak-ng-rs.wav">Download WAV</a>
+			<a class="button" href={audioUrl} download={audioName}>Download WAV</a>
 		{/if}
 		<span class="status">
 			{#if loadError}
 				<span class="error">Could not load the engine: {loadError}</span>
 			{:else if !manifest}
 				Loading engine…
+			{:else if busy}
+				Working…
 			{:else if timing}
 				{timing}
 			{/if}
@@ -166,7 +338,7 @@
 
 	{#if audioUrl}
 		<!-- svelte-ignore a11y_media_has_caption -->
-		<audio src={audioUrl} controls bind:this={player}></audio>
+		<audio src={audioUrl} controls bind:this={audioEl}></audio>
 	{/if}
 
 	{#if ipa}
@@ -236,6 +408,16 @@
 	input[type='range'] {
 		accent-color: var(--accent);
 		width: 100%;
+	}
+	.toggle {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		cursor: pointer;
+	}
+	.toggle input {
+		accent-color: var(--accent);
+		margin: 0;
 	}
 	.actions {
 		display: flex;

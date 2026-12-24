@@ -477,29 +477,8 @@ impl Synthesizer {
         let wav_factor = setlengths::wav_factor(wpm);
         let pause_factor = setlengths::pause_factor(wpm);
 
-        // Clause intonation, exactly as the audio path computes it: one syllable
-        // per vowel, then the tune assigns each an envelope and pitch span.
-        let clause_type = match codes.iter().rev().find_map(|c| c.clause_char) {
-            Some('.') => 0usize,
-            Some(',') | Some(';') | Some(':') => 1,
-            Some('?') => 2,
-            Some('!') => 3,
-            _ => 0,
-        };
-        let mut syllables: Vec<intonation::Syllable> = annotated
-            .iter()
-            .filter_map(|a| match a {
-                AnnCode::Phoneme(info) if info.ph_type == PH_VOWEL => {
-                    Some(intonation::Syllable::new(info.stress_level))
-                }
-                _ => None,
-            })
-            .collect();
-        intonation::calc_pitches(
-            &mut syllables,
-            intonation::tone_for_clause(self.voice.intonation_group, clause_type),
-            None,
-        );
+        // Clause intonation, exactly as the audio path computes it.
+        let syllables = clause_syllables(&annotated, self.voice.intonation_group);
 
         // The voice's pitch base/range in the units `SetPitch2` works in (Hz << 12).
         let voice_pitch_base = (self.voice.pitch_hz as i32) << 12;
@@ -526,7 +505,7 @@ impl Synthesizer {
         for (ann_ix, ann) in annotated.iter().enumerate() {
             let timing = timings.get(ann_ix).copied().unwrap_or_default();
             match ann {
-                AnnCode::Pause(d) | AnnCode::ClauseBoundary(d, _) => {
+                AnnCode::Pause(d) | AnnCode::ClauseBoundary(d, ..) => {
                     let factor = if *d >= 200.0 {
                         setlengths::clause_pause_factor(wpm)
                     } else {
@@ -744,9 +723,35 @@ impl Synthesizer {
         phdata: &crate::phoneme::PhonemeData,
         word_marks: &mut Vec<usize>,
         sentence_marks: &mut Vec<usize>,
-        sink: &mut Option<&mut dyn FnMut(&[i16], bool) -> bool>,
+        sink: &mut ClauseSink<'_>,
     ) -> Result<PcmBuffer> {
-        if codes.is_empty() {
+        let mut state = RenderState::new(&self.voice);
+        let mut out =
+            self.render_part(codes, phdata, word_marks, sentence_marks, sink, &mut state)?;
+        self.finish_render(&state, &mut out);
+        Ok(out)
+    }
+
+    /// Render one part of an utterance, carrying on from `state` and leaving
+    /// it as the next part needs it — what lets a long text be translated and
+    /// rendered a few sentences at a time.  A part ends where a clause does;
+    /// nothing in a clause depends on the text after it, so the parts give the
+    /// same samples as rendering the whole at once.  (Marks are only kept for
+    /// the whole: a clause that ends a part opens no sentence.)  Returns the
+    /// audio after the part's last flushed clause; [`finish_render`] then
+    /// closes the utterance.
+    ///
+    /// [`finish_render`]: Self::finish_render
+    fn render_part(
+        &self,
+        codes: &[crate::translate::PhonemeCode],
+        phdata: &crate::phoneme::PhonemeData,
+        word_marks: &mut Vec<usize>,
+        sentence_marks: &mut Vec<usize>,
+        sink: &mut ClauseSink<'_>,
+        state: &mut RenderState,
+    ) -> Result<PcmBuffer> {
+        if codes.is_empty() || state.stopped {
             return Ok(Vec::new());
         }
 
@@ -759,19 +764,26 @@ impl Synthesizer {
         let wpm = setlengths::wpm_for_duration_factor(speed_factor);
         let annotated = annotate_codes(codes, phdata, setlengths::clause_pause_factor(wpm));
         let prosody = self.prosody();
-        let mut timings =
-            calc_lengths::calc_lengths(&annotated, phdata, &prosody, setlengths::len_speeds(wpm));
-        let mut wav_factor = setlengths::wav_factor(wpm);
-        let mut pause_factor = setlengths::pause_factor(wpm);
-        let mut clause_factor = setlengths::clause_pause_factor(wpm);
+        // Lengths at the rate in force: an inline `\x01<n>S` in an earlier
+        // part still applies.
+        let mut timings = calc_lengths::calc_lengths(
+            &annotated,
+            phdata,
+            &prosody,
+            setlengths::len_speeds(state.wpm),
+        );
+        let mut wav_factor = setlengths::wav_factor(state.wpm);
+        let mut pause_factor = setlengths::pause_factor(state.wpm);
+        let mut clause_factor = setlengths::clause_pause_factor(state.wpm);
 
         // ── Pass 2: synthesize ─────────────────────────────────────────────
         let mut output_i16: Vec<i16> = Vec::new();
-        let mut wavephase: i32 = i32::MAX;
+        let mut wavephase: i32 = state.wavephase;
         // Consecutive formant phonemes are accumulated into a "run" and rendered
         // together (`synthesize_frames_seq`) so their frames interpolate
         // continuously across phoneme boundaries; a WAV consonant or any silence
         // flushes the run.  `run_amps`/`run_pitch` are parallel to `run_frames`.
+        // (A part ends in a clause's pause, which flushes the run.)
         let mut run_frames: Vec<phondata::SpectFrame> = Vec::new();
         let mut run_amps: Vec<f64> = Vec::new();
         let mut run_pitch: Vec<f64> = Vec::new();
@@ -789,27 +801,7 @@ impl Synthesizer {
             .iter()
             .filter(|a| matches!(a, AnnCode::Phoneme(_)))
             .count();
-        let clause_type = match codes.iter().rev().find_map(|c| c.clause_char) {
-            Some('.') => 0usize,
-            Some(',') | Some(';') | Some(':') => 1,
-            Some('?') => 2,
-            Some('!') => 3,
-            _ => 0,
-        };
-        let mut syllables: Vec<intonation::Syllable> = annotated
-            .iter()
-            .filter_map(|a| match a {
-                AnnCode::Phoneme(info) if info.ph_type == 2 /* phVOWEL */ => {
-                    Some(intonation::Syllable::new(info.stress_level))
-                }
-                _ => None,
-            })
-            .collect();
-        intonation::calc_pitches(
-            &mut syllables,
-            intonation::tone_for_clause(self.voice.intonation_group, clause_type),
-            None,
-        );
+        let mut syllables = clause_syllables(&annotated, self.voice.intonation_group);
         if prosody.tone_language {
             let mut tones: Vec<u8> = Vec::new();
             // Hakka: a first tone before a first, fourth or sixth tone in the
@@ -859,22 +851,12 @@ impl Synthesizer {
             }
         }
         let mut syllable_idx = 0usize;
-        let mut phoneme_idx = 0usize;
+        let mut phoneme_idx = state.phoneme_idx;
         // Where in the run a liquid or nasal before a vowel starts.
-        let mut sonorant_from: Option<usize> = None;
+        let mut sonorant_from: Option<usize> = state.sonorant_from;
         let base_pitch = self.voice.pitch_hz as f64;
         // Pitch carried across consonants from the syllable around them.
-        let mut carried_pitch = base_pitch;
-
-        // Silences follow the rate too, including an inline `\x01<n>S` change.
-        // `PauseLength`: a clause pause (200 ms or more) is scaled less.
-        let sil_samples = |ms: f64, factor: f64| -> usize {
-            const MIN_PAUSE_MS: f64 = 5.0;
-            if ms <= 0.0 {
-                return 0;
-            }
-            ((ms * factor).max(MIN_PAUSE_MS) / 1000.0 * 22050.0) as usize
-        };
+        let mut carried_pitch = state.carried_pitch.unwrap_or(base_pitch);
 
         // Inter-word gap and end-of-utterance trailing silence.  eSpeak NG
         // appends a fixed ~0.30 s of silence at the end of every clause; the
@@ -883,22 +865,27 @@ impl Synthesizer {
 
         // Word 0 begins at the start of the audio; each later `WordBoundary`
         // records the first sample of the next word (for `EventKind::Word`).
-        word_marks.push(0);
+        if !state.started {
+            word_marks.push(0);
+        }
+        state.started = true;
         // Samples already handed to `sink`; marks are absolute, so they are
         // offset by everything flushed so far.
-        let mut flushed = 0usize;
+        let mut flushed = state.flushed;
         // Set when the sink asks to stop; the loop then unwinds cleanly.
         let mut stopped = false;
 
         // Inline embedded commands take effect from where they appear, so these
         // run alongside the loop rather than being folded into `VoiceParams`.
         // 1.0 = the utterance's own rate / pitch / amplitude.
-        let mut embed_speed = 1.0f64;
-        let mut embed_pitch = 1.0f64;
-        let mut embed_amp = 1.0f64;
-        let mut embed_rate = self.voice.user_rate_wpm as i32;
-        let mut embed_pitch_v = self.voice.user_pitch as i32;
-        let mut embed_volume = self.voice.user_volume as i32;
+        let Embed {
+            speed: mut embed_speed,
+            pitch: mut embed_pitch,
+            amp: mut embed_amp,
+            rate: mut embed_rate,
+            pitch_v: mut embed_pitch_v,
+            volume: mut embed_volume,
+        } = state.embed;
 
         for (ann_ix, ann) in annotated.iter().enumerate() {
             let timing = timings.get(ann_ix).copied().unwrap_or_default();
@@ -928,6 +915,7 @@ impl Synthesizer {
                             embed_speed = if base > 0.0 { f / base } else { 1.0 };
                             let factor = speed_factor * embed_speed;
                             let wpm = setlengths::wpm_for_duration_factor(factor);
+                            state.wpm = wpm;
                             timings = calc_lengths::calc_lengths(
                                 &annotated,
                                 phdata,
@@ -976,7 +964,7 @@ impl Synthesizer {
                     );
                     output_i16.extend(std::iter::repeat(0i16).take(n));
                 }
-                AnnCode::ClauseBoundary(ms, _) => {
+                AnnCode::ClauseBoundary(ms, ..) => {
                     // Acoustically identical to the old `Pause(200)` clause gap
                     // (so the audio is byte-for-byte unchanged, incl. `word_idx`
                     // which drives non-final lengthening).  Only the *marks* are
@@ -1241,30 +1229,50 @@ impl Synthesizer {
             &mut wavephase,
         );
 
+        *state = RenderState {
+            wavephase,
+            phoneme_idx,
+            sonorant_from,
+            carried_pitch: Some(carried_pitch),
+            flushed,
+            stopped,
+            spoke: state.spoke || !output_i16.is_empty() || flushed > state.flushed,
+            ends_clause: matches!(annotated.last(), Some(AnnCode::ClauseBoundary(..))),
+            embed: Embed {
+                speed: embed_speed,
+                pitch: embed_pitch,
+                amp: embed_amp,
+                rate: embed_rate,
+                pitch_v: embed_pitch_v,
+                volume: embed_volume,
+            },
+            wpm: state.wpm,
+            clause_factor,
+            started: true,
+        };
+        Ok(output_i16)
+    }
+
+    /// Close an utterance [`render_part`](Self::render_part) rendered: its
+    /// trailing silence onto `out`, the audio not yet flushed.
+    fn finish_render(&self, state: &RenderState, out: &mut PcmBuffer) {
         // End-of-utterance trailing silence (only when there was speech, and
         // not when a streaming sink asked to stop early).
         // Suppressed by `-z` (`no_final_pause`).
         // The end of the text is a full stop's pause unless the last clause
         // had its own; `-z` makes it 10 ms.
-        let ends_clause = matches!(annotated.last(), Some(AnnCode::ClauseBoundary(..)));
-        if (!output_i16.is_empty() || flushed > 0) && !stopped && !ends_clause {
+        if state.spoke && !state.stopped && !state.ends_clause {
             let ms = if self.voice.no_final_pause {
                 10.0
             } else {
                 END_SILENCE_MS
             };
-            output_i16.extend(std::iter::repeat(0i16).take(sil_samples(ms, clause_factor)));
+            out.extend(std::iter::repeat(0i16).take(sil_samples(ms, state.clause_factor)));
         }
 
         // `+variant` echo post-pass (no-op unless a variant set it) — applied last
         // so the echo tail can ring into the trailing silence.
-        apply_echo(
-            &mut output_i16,
-            self.voice.echo_delay_samples,
-            self.voice.echo_amp,
-        );
-
-        Ok(output_i16)
+        apply_echo(out, self.voice.echo_delay_samples, self.voice.echo_amp);
     }
 
     /// The language's prosody with the voice's own stress settings.
@@ -1373,6 +1381,157 @@ impl PhonemeInfo {
     }
 }
 
+/// Silences follow the rate too, including an inline `\x01<n>S` change.
+/// `PauseLength`: a clause pause (200 ms or more) is scaled less.
+fn sil_samples(ms: f64, factor: f64) -> usize {
+    const MIN_PAUSE_MS: f64 = 5.0;
+    if ms <= 0.0 {
+        return 0;
+    }
+    ((ms * factor).max(MIN_PAUSE_MS) / 1000.0 * 22050.0) as usize
+}
+
+/// The levels inline embedded commands set: they take effect from where they
+/// appear, so they run alongside the render loop rather than being folded
+/// into `VoiceParams`.  1.0 = the utterance's own rate / pitch / amplitude;
+/// the integers are the running values in the `-s`/`-p`/`-a` units.
+#[derive(Debug, Clone, Copy)]
+struct Embed {
+    speed: f64,
+    pitch: f64,
+    amp: f64,
+    rate: i32,
+    pitch_v: i32,
+    volume: i32,
+}
+
+/// Where [`Synthesizer::render`] hands each finished clause, if anywhere:
+/// called with `(samples, is_final)`, it returns `true` to stop.
+type ClauseSink<'s> = Option<&'s mut dyn FnMut(&[i16], bool) -> bool>;
+
+/// Renders an utterance a part at a time — the codes of a run of whole
+/// clauses each — so a long text's first clause plays while the rest is still
+/// being translated.  Every chunk comes out as rendering the whole at once
+/// would give it (see [`Synthesizer::render_part`]).
+pub(crate) struct PartRenderer<'a> {
+    synth: &'a Synthesizer,
+    state: RenderState,
+    /// Audio not handed on yet: what came after a part's last clause, or with
+    /// an echo voice all of it, as the echo rings across the whole utterance.
+    held: PcmBuffer,
+}
+
+impl<'a> PartRenderer<'a> {
+    pub(crate) fn new(synth: &'a Synthesizer) -> Self {
+        Self {
+            synth,
+            state: RenderState::new(&synth.voice),
+            held: Vec::new(),
+        }
+    }
+
+    /// Render the next part, handing each clause to `sink` as it is finished
+    /// (never as the final chunk).  Returns `true` once `sink` has asked to
+    /// stop; nothing more is rendered then.
+    pub(crate) fn feed(
+        &mut self,
+        codes: &[crate::translate::PhonemeCode],
+        phdata: &crate::phoneme::PhonemeData,
+        sink: &mut dyn FnMut(&[i16], bool) -> bool,
+    ) -> Result<bool> {
+        if self.state.stopped {
+            return Ok(true);
+        }
+        // A part that didn't end on a clause boundary: its tail goes ahead of
+        // the next part.
+        if !self.held.is_empty() && self.synth.voice.echo_amp == 0 {
+            if sink(&self.held, false) {
+                self.state.stopped = true;
+                return Ok(true);
+            }
+            self.state.flushed += self.held.len();
+            self.held.clear();
+        }
+        let mut sink = Some(sink);
+        let tail = self.synth.render_part(
+            codes,
+            phdata,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut sink,
+            &mut self.state,
+        )?;
+        self.held.extend(tail);
+        Ok(self.state.stopped)
+    }
+
+    /// End the utterance: what is held and its closing silence go to `sink`
+    /// as the final chunk — unless it asked to stop, when it hears no more.
+    pub(crate) fn finish(mut self, sink: &mut dyn FnMut(&[i16], bool) -> bool) {
+        if self.state.stopped {
+            return;
+        }
+        self.synth.finish_render(&self.state, &mut self.held);
+        sink(&self.held, true);
+    }
+}
+
+/// What rendering carries from one part of an utterance to the next (see
+/// [`Synthesizer::render_part`]).
+#[derive(Debug, Clone)]
+struct RenderState {
+    /// The voice source's phase.
+    wavephase: i32,
+    /// Phonemes rendered so far (the flutter's clock).
+    phoneme_idx: usize,
+    sonorant_from: Option<usize>,
+    /// The pitch consonants take from the syllable before them; `None` before
+    /// any, when it is the voice's base pitch.
+    carried_pitch: Option<f64>,
+    /// Samples handed to the sink so far.
+    flushed: usize,
+    /// The sink asked to stop.
+    stopped: bool,
+    /// Any audio was made.
+    spoke: bool,
+    /// The last part ended on a clause boundary, which has its own pause.
+    ends_clause: bool,
+    embed: Embed,
+    /// The rate the lengths are taken at (after any inline rate change).
+    wpm: u32,
+    clause_factor: f64,
+    /// A part has been rendered (word 0's mark is down).
+    started: bool,
+}
+
+impl RenderState {
+    fn new(voice: &VoiceParams) -> Self {
+        let speed_factor = 100.0 / voice.speed_percent.max(1) as f64;
+        let wpm = setlengths::wpm_for_duration_factor(speed_factor);
+        Self {
+            wavephase: i32::MAX,
+            phoneme_idx: 0,
+            sonorant_from: None,
+            carried_pitch: None,
+            flushed: 0,
+            stopped: false,
+            spoke: false,
+            ends_clause: false,
+            embed: Embed {
+                speed: 1.0,
+                pitch: 1.0,
+                amp: 1.0,
+                rate: voice.user_rate_wpm as i32,
+                pitch_v: voice.user_pitch as i32,
+                volume: voice.user_volume as i32,
+            },
+            wpm,
+            clause_factor: setlengths::clause_pause_factor(wpm),
+            started: false,
+        }
+    }
+}
+
 /// Whether a clause has a tonic syllable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tonic {
@@ -1386,8 +1545,9 @@ enum AnnCode {
     Pause(f64),
     /// End-of-clause silence of `ms` milliseconds (a sentence boundary — like
     /// [`Pause`](AnnCode::Pause) acoustically, but marks where a `Sentence` event
-    /// should fire for the clause that follows).
-    ClauseBoundary(f64, Tonic),
+    /// should fire for the clause that follows), with the punctuation that
+    /// ended the clause, which picks its tune.
+    ClauseBoundary(f64, Tonic, Option<char>),
     /// Word-boundary gap.
     WordBoundary,
     /// A pause phoneme, of nominal `ms`.
@@ -1416,6 +1576,44 @@ fn break_ms(cmd: crate::translate::EmbeddedCmd, speed_factor: f64) -> f64 {
 // ---------------------------------------------------------------------------
 // annotate_codes — pass 1
 // ---------------------------------------------------------------------------
+
+/// Clause intonation (`intonation.rs`, a port of `CalcPitches`): one syllable
+/// per vowel, each clause's laid out by its own tune — the one its
+/// punctuation picks — as C runs `CalcPitches` once per clause.  So a clause
+/// sounds the same whatever text follows it, which is also what lets a long
+/// text be rendered a clause at a time.
+fn clause_syllables(annotated: &[AnnCode], intonation_group: usize) -> Vec<intonation::Syllable> {
+    let mut syllables: Vec<intonation::Syllable> = Vec::new();
+    let mut start = 0usize;
+    let close = |syllables: &mut Vec<intonation::Syllable>, start: usize, punct: Option<char>| {
+        let clause_type = match punct {
+            Some(',' | ';' | ':') => 1usize,
+            Some('?') => 2,
+            Some('!') => 3,
+            _ => 0,
+        };
+        if let Some(clause) = syllables.get_mut(start..) {
+            intonation::calc_pitches(
+                clause,
+                intonation::tone_for_clause(intonation_group, clause_type),
+                None,
+            );
+        }
+        syllables.len()
+    };
+    for a in annotated {
+        match a {
+            AnnCode::Phoneme(info) if info.ph_type == PH_VOWEL => {
+                syllables.push(intonation::Syllable::new(info.stress_level));
+            }
+            AnnCode::ClauseBoundary(_, _, punct) => start = close(&mut syllables, start, *punct),
+            _ => {}
+        }
+    }
+    // Text that ends without punctuation ends like a full stop.
+    close(&mut syllables, start, None);
+    syllables
+}
 
 /// Pre-scan the code stream, resolving stress markers, word boundaries,
 /// and CalcLengths context for each phoneme.
@@ -1539,7 +1737,8 @@ fn annotate_codes(
         match code {
             // Clause pause (sentence boundary)
             0 if is_boundary => {
-                let ms = clause_pause_ms(codes.get(i - 1).and_then(|c| c.clause_char));
+                let punct = codes.get(i - 1).and_then(|c| c.clause_char);
+                let ms = clause_pause_ms(punct);
                 let tonic = if pending_break_ms.is_some() {
                     Tonic::Without
                 } else {
@@ -1548,10 +1747,12 @@ fn annotate_codes(
                 result.push(AnnCode::ClauseBoundary(
                     pending_break_ms.take().unwrap_or(f64::from(ms)),
                     tonic,
+                    punct,
                 ));
                 pending_stress = 0;
                 prev_code = 0;
                 prev_type = 0; // phPAUSE breaks coarticulation
+                prev_wordstart = false;
                 word_start_pending = true;
             }
             0 => {
@@ -1591,6 +1792,11 @@ fn annotate_codes(
                 let mut j = i;
                 while j < n {
                     let (nc, nb) = flat.at(j);
+                    // A clause ends in a pause, as each of C's phoneme lists
+                    // does: nothing after it is a neighbour.
+                    if nb && nc == 0 {
+                        break;
+                    }
                     j += 1;
                     if nb || nc == 9 {
                         next_wordstart = true;
@@ -1612,6 +1818,9 @@ fn annotate_codes(
                 let mut next2_wordstart = false;
                 while j < n {
                     let (nc, nb) = flat.at(j);
+                    if nb && nc == 0 {
+                        break;
+                    }
                     j += 1;
                     if nb || nc == 9 {
                         next2_wordstart = true;
@@ -1819,7 +2028,7 @@ fn set_clause_lengths(codes: &mut [AnnCode]) {
     let mut next_vowel: Option<VowelLength> = None;
     for code in codes.iter_mut().rev() {
         match code {
-            AnnCode::ClauseBoundary(_, tonic) => {
+            AnnCode::ClauseBoundary(_, tonic, _) => {
                 // A clause a `<break>` ends has none (C's `no_tonic`).
                 tonic_found = *tonic == Tonic::Without;
                 next_vowel = None;

@@ -1,7 +1,9 @@
-//! `espeak-ng-web <ipa|wav> <voice> <rate> <pitch>`, with the text on stdin.
+//! `espeak-ng-web <ipa|wav|stream> <voice> <rate> <pitch>`, with the text on stdin.
 //!
 //! `ipa` writes the IPA transcription to stdout; `wav` writes a 16-bit mono
-//! WAV file. The data directory is `/data`, which the page's worker fills
+//! WAV file; `stream` writes the sample rate as a little-endian `u32`, then
+//! each clause as soon as it is rendered: its byte length as a `u32` and its
+//! 16-bit mono samples, flushed so the page can play it while the rest renders. The data directory is `/data`, which the page's worker fills
 //! before each run. On failure the message goes to stderr and the exit code
 //! is 1.
 
@@ -25,7 +27,7 @@ fn main() -> ExitCode {
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [mode, voice, rate, pitch] = args.as_slice() else {
-        return Err("usage: espeak-ng-web <ipa|wav> <voice> <rate> <pitch>".into());
+        return Err("usage: espeak-ng-web <ipa|wav|stream> <voice> <rate> <pitch>".into());
     };
     let rate: i32 = rate.parse().map_err(|_| format!("bad rate: {rate}"))?;
     let pitch: i32 = pitch.parse().map_err(|_| format!("bad pitch: {pitch}"))?;
@@ -35,7 +37,8 @@ fn run() -> Result<(), String> {
         .read_to_string(&mut text)
         .map_err(|e| e.to_string())?;
 
-    let mut engine = EspeakNg::with_data_dir(voice, Path::new("/data")).map_err(|e| e.to_string())?;
+    let mut engine =
+        EspeakNg::with_data_dir(voice, Path::new("/data")).map_err(|e| e.to_string())?;
     engine.set_parameter(Parameter::Rate, rate);
     engine.set_parameter(Parameter::Pitch, pitch);
 
@@ -48,11 +51,35 @@ fn run() -> Result<(), String> {
             let (pcm, sample_rate) = engine.synth(&text).map_err(|e| e.to_string())?;
             wav(&pcm, sample_rate)
         }
+        "stream" => return stream(&engine, &text),
         _ => return Err(format!("unknown mode: {mode}")),
     };
-    std::io::stdout()
-        .write_all(&out)
-        .map_err(|e| e.to_string())
+    std::io::stdout().write_all(&out).map_err(|e| e.to_string())
+}
+
+/// The `stream` mode: clause by clause, each chunk flushed as it is rendered.
+fn stream(engine: &EspeakNg, text: &str) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(&engine.sample_rate().to_le_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| e.to_string())?;
+    let mut failed = None;
+    engine
+        .synth_streaming(text, |pcm, _is_final| {
+            let mut frame = Vec::with_capacity(4 + pcm.len() * 2);
+            frame.extend_from_slice(
+                &u32::try_from(pcm.len() * 2)
+                    .unwrap_or(u32::MAX)
+                    .to_le_bytes(),
+            );
+            for s in pcm {
+                frame.extend_from_slice(&s.to_le_bytes());
+            }
+            failed = out.write_all(&frame).and_then(|()| out.flush()).err();
+            failed.is_some()
+        })
+        .map_err(|e| e.to_string())?;
+    failed.map_or(Ok(()), |e| Err(e.to_string()))
 }
 
 /// A canonical 44-byte-header PCM WAV file: 16-bit, mono.
