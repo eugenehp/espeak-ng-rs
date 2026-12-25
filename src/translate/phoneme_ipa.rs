@@ -157,10 +157,18 @@ pub fn codes_to_ipa_opts(
     tie: Option<char>,
     sep: Option<char>,
 ) -> String {
-    codes_to_ipa_lines(codes, phdata, data_dir, lang, preserve_punctuation, tie, sep)
-        .join("\n")
-        .trim_end_matches([' ', '\n'])
-        .to_string()
+    codes_to_ipa_lines(
+        codes,
+        phdata,
+        data_dir,
+        lang,
+        preserve_punctuation,
+        tie,
+        sep,
+    )
+    .join("\n")
+    .trim_end_matches([' ', '\n'])
+    .to_string()
 }
 
 /// [`codes_to_ipa_opts`] as one line per clause, before the empty clauses at
@@ -179,7 +187,10 @@ pub fn codes_to_ipa_lines(
     // Indices of the codes that are actual sounds, for neighbour lookups.
     // (the lengthener is a flag on its phoneme in C, not a neighbour).
     let is_sound = |c: &PhonemeCode| {
-        !c.is_boundary && (c.code > 8 && c.code != crate::phoneme::PHON_STRESS_TONIC) && c.code != PHON_END_WORD && c.code != PHON_LENGTHEN
+        !c.is_boundary
+            && (c.code > 8 && c.code != crate::phoneme::PHON_STRESS_TONIC)
+            && c.code != PHON_END_WORD
+            && c.code != PHON_LENGTHEN
     };
     let real: Vec<usize> = codes
         .iter()

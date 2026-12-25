@@ -212,7 +212,7 @@ impl MbrolaTable {
     /// Load `<data_dir>/mbrola_ph/<db>_phtrans`.
     pub fn load(data_dir: &Path, db: &str) -> Result<Self> {
         let path = data_dir.join("mbrola_ph").join(format!("{db}_phtrans"));
-        let bytes = std::fs::read(&path).map_err(|_| Error::MbrolaVoiceNotFound)?;
+        let bytes = crate::vfs::read(&path).map_err(|_| Error::MbrolaVoiceNotFound)?;
         Self::parse(&bytes)
     }
 
@@ -651,7 +651,7 @@ pub fn find_database(data_dir: &Path, db: &str) -> Result<PathBuf> {
         data_dir.join("mbrola").join("voices").join(db),
         data_dir.join("voices").join("mb").join(db),
     ] {
-        if cand.exists() {
+        if crate::vfs::exists(&cand) {
             return Ok(cand);
         }
     }

@@ -11,7 +11,6 @@
 #![deny(clippy::cast_possible_truncation)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::indexing_slicing))]
 
-use std::fs;
 use std::path::Path;
 
 /// One voice, parsed from a `lang/**` definition file.
@@ -196,10 +195,11 @@ pub fn find_voice<'a>(voices: &'a [VoiceEntry], query: &VoiceQuery) -> Option<&'
 }
 
 fn collect_dir(root: &Path, dir: &Path, out: &mut Vec<VoiceEntry>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
+    let Ok(entries) = crate::vfs::read_dir(dir) else {
+        return;
+    };
+    for path in entries {
+        if crate::vfs::is_dir(&path) {
             collect_dir(root, &path, out);
         } else if let Some(v) = parse_voice_file(root, &path) {
             out.push(v);
@@ -220,7 +220,7 @@ pub fn load_voice_file(path: &Path) -> Option<VoiceEntry> {
 }
 
 fn parse_voice_file(root: &Path, path: &Path) -> Option<VoiceEntry> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::vfs::read(path).ok()?;
     let text = String::from_utf8_lossy(&bytes);
 
     let mut name = String::new();
@@ -455,7 +455,7 @@ pub fn voice_stress_length(data_dir: &Path, lang: &str) -> Option<Vec<i32>> {
 /// own voice file.
 pub fn voice_acoustics(data_dir: &Path, lang: &str) -> Option<VariantParams> {
     let voice = voice_for(data_dir, lang)?;
-    let bytes = fs::read(data_dir.join("lang").join(voice.file)).ok()?;
+    let bytes = crate::vfs::read(&data_dir.join("lang").join(voice.file)).ok()?;
     parse_variant(&String::from_utf8_lossy(&bytes))
 }
 
@@ -517,8 +517,9 @@ pub fn load_mbrola_voice(data_dir: &Path, name: &str) -> Option<MbrolaVoice> {
         .strip_prefix("mb-")
         .or_else(|| name.strip_prefix("mb/"))
         .unwrap_or(name);
-    let text = std::fs::read_to_string(data_dir.join("voices").join("mb").join(format!("mb-{db}")))
-        .ok()?;
+    let text =
+        crate::vfs::read_to_string(&data_dir.join("voices").join("mb").join(format!("mb-{db}")))
+            .ok()?;
 
     let mut best: Option<(i32, String)> = None;
     let mut voice = None;
@@ -627,7 +628,7 @@ pub struct VariantParams {
 /// if the file is absent or is not a `language variant` definition.
 pub fn load_variant(data_dir: &Path, name: &str) -> Option<VariantParams> {
     let path = data_dir.join("voices").join("!v").join(name);
-    let bytes = fs::read(&path).ok()?;
+    let bytes = crate::vfs::read(&path).ok()?;
     parse_variant(&String::from_utf8_lossy(&bytes))
 }
 

@@ -713,7 +713,9 @@ fn lookup_decimal(speller: &mut Speller<'_>, digits: &[u8], feminine: bool) -> O
     while !rest.is_empty() {
         let (part, tail) = rest.split_at(group_len.min(rest.len()));
         rest = tail;
-        let value = part.iter().fold(0u32, |v, &d| v * 10 + u32::from(d.wrapping_sub(b'0')));
+        let value = part
+            .iter()
+            .fold(0u32, |v, &d| v * 10 + u32::from(d.wrapping_sub(b'0')));
         if value != 0 || (group == 0 && out.is_empty()) {
             let (scale, exact) = if group > 0 {
                 speller.thousands(value, group, false, false)

@@ -1,0 +1,25 @@
+[package]
+name         = "espeak-ng-ffi"
+description  = "C ABI for espeak-ng-rs, the pure-Rust eSpeak NG"
+version.workspace    = true
+edition.workspace    = true
+license.workspace    = true
+authors.workspace    = true
+repository.workspace = true
+publish      = false
+readme       = "README.md"
+
+[lib]
+# `libespeak_ng_rs`, so it never collides with the C library's `libespeak-ng`.
+name       = "espeak_ng_rs"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# Embed every language's data, served from memory: the library then works
+# with no data directory at all. Off, pass a data directory or rely on
+# ESPEAK_DATA_PATH / a system install.
+default      = ["bundled-data"]
+bundled-data = ["espeak-ng/bundled-data"]
+
+[dependencies]
+espeak-ng.workspace = true

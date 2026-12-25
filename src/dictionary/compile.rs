@@ -307,7 +307,8 @@ pub fn compile_dictionary(
     phdata: &PhonemeData,
     transpose: &TransposeConfig,
 ) -> Result<Vec<u8>, String> {
-    let rules_src = std::fs::read_to_string(dir.join(format!("{lang}_rules"))).unwrap_or_default();
+    let rules_src =
+        crate::vfs::read_to_string(&dir.join(format!("{lang}_rules"))).unwrap_or_default();
 
     // Only Chinese declares `langopts.textmode` / `langopts.listx`.
     let chinese = matches!(lang, "cmn" | "yue" | "zh" | "zhy");
@@ -321,7 +322,8 @@ pub fn compile_dictionary(
     };
     let mut entries = Vec::new();
     for part in order {
-        let src = std::fs::read_to_string(dir.join(format!("{lang}_{part}"))).unwrap_or_default();
+        let src =
+            crate::vfs::read_to_string(&dir.join(format!("{lang}_{part}"))).unwrap_or_default();
         if src.is_empty() {
             continue;
         }

@@ -1,0 +1,5 @@
+module CEspeakNgRs [system] {
+    header "shim.h"
+    link "espeak_ng_rs"
+    export *
+}

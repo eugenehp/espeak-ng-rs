@@ -27,6 +27,8 @@ export type Request =
 			variant: string;
 			rate: number;
 			pitch: number;
+			/** A voice preset (`natural`, …); empty for eSpeak NG's own voice. */
+			sound: string;
 			text: string;
 	  };
 

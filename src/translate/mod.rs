@@ -27,6 +27,7 @@ use crate::bytes::Bounded;
 mod cardinal;
 pub mod compat;
 pub mod ipa_table;
+pub mod mnemonics;
 pub mod phoneme_ipa;
 pub mod semivowels;
 pub mod ssml;
@@ -39,7 +40,12 @@ use std::path::{Path, PathBuf};
 /// 1. `ESPEAK_DATA_PATH` environment variable.
 /// 2. A directory named `espeak-ng-data` next to the currently running
 ///    executable (useful when the crate is used as a standalone binary).
-/// 3. `/usr/share/espeak-ng-data` (system installation).
+/// 3. `espeak-ng-data` in the current directory.
+/// 4. The per-user data directory, where `scripts/get-espeak-ng-data.sh`
+///    installs the release data: `$XDG_DATA_HOME/espeak-ng-data` or
+///    `~/.local/share/espeak-ng-data`, and `%LOCALAPPDATA%\espeak-ng-data` on
+///    Windows (see [`user_data_dir`]).
+/// 5. `/usr/share/espeak-ng-data` (system installation).
 pub fn default_data_dir() -> String {
     // 1. Explicit environment variable overrides everything.
     if let Ok(path) = std::env::var("ESPEAK_DATA_PATH") {
@@ -66,8 +72,35 @@ pub fn default_data_dir() -> String {
         }
     }
 
-    // 4. System-wide installation.
+    // 4. The per-user data directory. Its phoneme table marks it as filled in:
+    // a download of selected languages need not include English.
+    if let Some(user) = user_data_dir() {
+        if user.join("phontab").exists() {
+            return user.to_string_lossy().into_owned();
+        }
+    }
+
+    // 5. System-wide installation.
     "/usr/share/espeak-ng-data".to_string()
+}
+
+/// The per-user eSpeak NG data directory, whether or not it exists:
+/// `%LOCALAPPDATA%\espeak-ng-data` on Windows, otherwise
+/// `$XDG_DATA_HOME/espeak-ng-data` or `~/.local/share/espeak-ng-data`.
+/// `scripts/get-espeak-ng-data.sh` (and `.ps1`) install there by default, and
+/// [`default_data_dir`] looks there.
+pub fn user_data_dir() -> Option<PathBuf> {
+    let var = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(windows) {
+        var("LOCALAPPDATA")
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|h| h.join(".local").join("share")))
+    };
+    base.map(|b| b.join("espeak-ng-data"))
 }
 
 /// Normalise a voice / language tag to the form espeak-ng uses internally
@@ -112,11 +145,11 @@ pub(crate) fn primary_bcp47_subtag(tag: &str) -> &str {
 /// voice at once. The flat path wins when both exist.
 pub fn dict_path(data_dir: &Path, stem: &str) -> Option<std::path::PathBuf> {
     let flat = data_dir.join(format!("{stem}_dict"));
-    if flat.exists() {
+    if crate::vfs::exists(&flat) {
         return Some(flat);
     }
     let nested = data_dir.join("dicts").join(format!("{stem}_dict"));
-    nested.exists().then_some(nested)
+    crate::vfs::exists(&nested).then_some(nested)
 }
 
 pub fn resolve_dict_stem(data_dir: &Path, voice_tag: &str) -> Option<String> {
@@ -10177,9 +10210,14 @@ pub(crate) fn build_translate_entries(
                     && wr.dict_flags & crate::dictionary::FLAG_TEXTMODE == 0
                     && is_unpronounceable(&lower, &next_word, dict, options)
                 {
-                    if let Some((letters, rest)) =
-                        spell_unpronounceable(&lower, &next_word, dict, phdata, stress_opts, options)
-                    {
+                    if let Some((letters, rest)) = spell_unpronounceable(
+                        &lower,
+                        &next_word,
+                        dict,
+                        phdata,
+                        stress_opts,
+                        options,
+                    ) {
                         let mut ph = letters;
                         if !rest.is_empty() {
                             // The remainder is still part of the same word, so
@@ -11465,10 +11503,10 @@ impl Translator {
             .ok_or_else(|| Error::VoiceNotFound(lang.to_string()))?;
         let dict_path = dict_path(&self.data_dir, &dict_stem)
             .ok_or_else(|| Error::VoiceNotFound(lang.to_string()))?;
-        let dict_bytes = std::fs::read(&dict_path).map_err(Error::Io)?;
+        let dict_bytes = crate::vfs::read(&dict_path).map_err(Error::Io)?;
         let mut dict = Dictionary::from_bytes(&dict_stem, dict_bytes)?;
         dict.dict_condition = self.options.dict_condition;
-        if !self.data_dir.join("phontab").exists() {
+        if !crate::vfs::exists(&self.data_dir.join("phontab")) {
             return Err(Error::NotImplemented(
                 "translate_to_codes: phontab not found",
             ));

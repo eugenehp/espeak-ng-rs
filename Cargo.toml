@@ -15,13 +15,14 @@ resolver = "2"
 # ---------------------------------------------------------------------------
 [package]
 name        = "espeak-ng"
-version     = "0.3.0"
+version     = "0.4.0"
 edition     = "2021"
 description = "Pure Rust port of eSpeak NG text-to-speech"
-license     = "GPL-3.0-or-later"
+license     = "MIT OR Apache-2.0"
 authors     = ["Eugene Hauptmann"]
 repository  = "https://github.com/eugenehp/espeak-ng-rs"
 homepage    = "https://github.com/eugenehp/espeak-ng-rs"
+readme      = "README.md"
 
 # crates.io rejects anything over 10 MB. `espeak-ng-data/` is the working copy
 # of the data the 125 `espeak-ng-data-*` crates exist to distribute; packaging
@@ -33,6 +34,9 @@ exclude = [
     "scripts/__pycache__/**",
     "fuzz/**",
     "site/**",
+    "bindings/**",
+    # The data crates' license, not this one's.
+    "LICENSE-GPL",
 ]
 
 # ---------------------------------------------------------------------------

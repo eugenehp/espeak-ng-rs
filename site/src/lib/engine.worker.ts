@@ -165,7 +165,7 @@ async function run(req: Extract<Request, { type: 'run' }>): Promise<Response> {
 	const stderr: Uint8Array[] = [];
 	const voice = req.variant ? `${req.voice}+${req.variant}` : req.voice;
 	const wasi = new WASI(
-		['espeak-ng-web', req.mode, voice, String(req.rate), String(req.pitch)],
+		['espeak-ng-web', req.mode, voice, String(req.rate), String(req.pitch), req.sound],
 		[],
 		[
 			new OpenFile(new File(new TextEncoder().encode(req.text))),

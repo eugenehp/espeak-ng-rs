@@ -6,11 +6,7 @@ use std::path::{Path, PathBuf};
 
 use espeak_ng::engine::{EspeakNg, Parameter};
 use espeak_ng::phoneme::PhonemeData;
-use espeak_ng::translate::ipa_table::{
-    PHON_LENGTHEN, PHON_STRESS_2, PHON_STRESS_3, PHON_STRESS_P, PHON_STRESS_P2, PHON_STRESS_PREV,
-    PHON_STRESS_TONIC, PHON_STRESS_U,
-};
-use espeak_ng::translate::{default_data_dir, normalize_voice_tag, PhonemeCode, Translator};
+use espeak_ng::translate::{default_data_dir, normalize_voice_tag, Translator};
 
 #[derive(Debug, Default)]
 struct Cli {
@@ -26,6 +22,8 @@ struct Cli {
     stdout_wav: bool,
     /// `--word-events`: plain-text word starts on stderr (see `emit_word_events`).
     word_events: bool,
+    /// `--preset <name>`: applied before the explicit prosody options.
+    preset: Option<espeak_ng::Preset>,
     wave_out: Option<PathBuf>,
     print_help: bool,
     print_version: bool,
@@ -587,6 +585,10 @@ fn apply_prosody(engine: &mut EspeakNg, p: espeak_ng::translate::ssml::Prosody) 
 }
 
 fn apply_runtime_params(engine: &mut EspeakNg, cli: &Cli) {
+    // A preset first, so -s/-p/-P/-g given with it still win.
+    if let Some(p) = cli.preset {
+        engine.apply_preset(p);
+    }
     if let Some(r) = cli.rate {
         engine.set_parameter(Parameter::Rate, r as i32);
     }
@@ -714,7 +716,7 @@ fn trace_output(cli: &Cli, text: &str) -> std::io::Result<()> {
     if rules_ran {
         out.push('\n');
     }
-    out.push_str(&format_x(
+    out.push_str(&espeak_ng::translate::mnemonics::phoneme_mnemonics(
         &codes,
         &phdata,
         cli.sep,
@@ -869,7 +871,7 @@ fn phoneme_output(cli: &Cli, text: &str) -> std::io::Result<()> {
                 tr.options.lang.as_str(),
             )
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, format!("{e}")))?;
-            lines.push(format_x(
+            lines.push(espeak_ng::translate::mnemonics::phoneme_mnemonics(
                 &codes,
                 &phdata,
                 cli.sep,
@@ -889,179 +891,6 @@ fn phoneme_output(cli: &Cli, text: &str) -> std::io::Result<()> {
         std::io::stdout().write_all(line_with_nl.as_bytes())?;
     }
     Ok(())
-}
-
-/// Render phoneme codes as eSpeak mnemonics (`-x`).
-///
-/// A `phonSWITCH` marker in the stream opens `(lang)` and swaps the phoneme
-/// table used to resolve the mnemonics that follow, so a mid-clause language
-/// switch prints `(en)h@l'oU(ru)` as upstream does instead of leaking the raw
-/// marker phoneme.
-fn format_x(
-    codes: &[PhonemeCode],
-    phdata: &PhonemeData,
-    sep: Option<char>,
-    tie: Option<char>,
-    data_dir: &Path,
-    lang: &str,
-) -> String {
-    let mut out = String::new();
-    let mut word_units: Vec<String> = Vec::new();
-    // The table the codes that follow belong to; `None` = the clause's own.
-    let mut switched: Option<PhonemeData> = None;
-
-    // A stress marker is written as part of the phoneme it precedes, as in C,
-    // where the separator goes *before* the stress: `tS.'i:.z`, not `tS.'.i:.z`.
-    let mut pending_stress = String::new();
-    let push_unit = |u: String, word_units: &mut Vec<String>, pending: &mut String| {
-        if u.is_empty() {
-            return;
-        }
-        // `--tie` goes inside the phoneme's own name, so apply it here rather
-        // than between units.
-        let tied = match tie {
-            Some(t) => tie_unit(&u, t),
-            None => u,
-        };
-        word_units.push(format!("{}{}", std::mem::take(pending), tied));
-    };
-
-    let flush_word = |out: &mut String, word_units: &mut Vec<String>, sep: Option<char>| {
-        if word_units.is_empty() {
-            return;
-        }
-        let piece = match sep {
-            None => word_units.concat(),
-            Some(s) => word_units.join(&s.to_string()),
-        };
-        out.push_str(&piece);
-        word_units.clear();
-    };
-
-    for pc in codes {
-        if let Some(espeak_ng::translate::CodeMarker::LangSwitch(target)) = &pc.marker {
-            flush_word(&mut out, &mut word_units, sep);
-            // A *closing* marker binds to the word it follows — upstream writes
-            // `(en)h@l'oU(ru) p@-r…`, so the word-boundary space moves after it.
-            // (A switched word emits its own word boundary and the separator
-            // token emits another, so there can be more than one space here.)
-            let trailing_space = target == lang && out.ends_with(' ');
-            while target == lang && out.ends_with(' ') {
-                out.pop();
-            }
-            out.push_str(&format!(
-                "({})",
-                espeak_ng::translate::switch_marker_name(data_dir, target)
-            ));
-            if trailing_space {
-                out.push(' ');
-            }
-            switched = if target == lang {
-                None
-            } else {
-                // Load the target's table; if it has none, keep resolving with
-                // the clause's table rather than dropping the word.
-                PhonemeData::load(data_dir).ok().and_then(|mut d| {
-                    espeak_ng::translate::select_phoneme_table(&mut d, data_dir, target)
-                        .ok()
-                        .map(|_| d)
-                })
-            };
-            continue;
-        }
-        // A tone of the clause's own table on a switched word's vowel.
-        if matches!(
-            pc.marker,
-            Some(espeak_ng::translate::CodeMarker::ClauseTone)
-        ) {
-            if let Some(ph) = phdata.get(pc.code) {
-                push_unit(ph.mnemonic_display(), &mut word_units, &mut pending_stress);
-            }
-            continue;
-        }
-        let phdata: &PhonemeData = switched.as_ref().unwrap_or(phdata);
-
-        if pc.is_boundary && pc.code == 15 {
-            // A word boundary flushes whatever stress is pending with it.
-            if !pending_stress.is_empty() {
-                word_units.push(std::mem::take(&mut pending_stress));
-            }
-            flush_word(&mut out, &mut word_units, sep);
-            out.push(' ');
-            // A *space* separator is emitted at a word start too, which is why
-            // C's `--sep` output has two spaces between words — but only once,
-            // even where two boundaries meet (a switched word brings its own).
-            if sep == Some(' ') && !out.ends_with("  ") {
-                out.push(' ');
-            }
-            continue;
-        }
-        if pc.is_boundary && pc.code == 0 {
-            flush_word(&mut out, &mut word_units, sep);
-            if pc.clause_char.is_some() {
-                out.push('\n');
-            } else {
-                out.push(' ');
-            }
-            continue;
-        }
-
-        if pc.code == 15 && !pc.is_boundary {
-            flush_word(&mut out, &mut word_units, sep);
-            out.push(' ');
-            // A *space* separator is emitted at a word start too, which is why
-            // C's `--sep` output has two spaces between words — but only once,
-            // even where two boundaries meet (a switched word brings its own).
-            if sep == Some(' ') && !out.ends_with("  ") {
-                out.push(' ');
-            }
-            continue;
-        }
-
-        match pc.code {
-            PHON_STRESS_P | PHON_STRESS_P2 | PHON_STRESS_TONIC => pending_stress.push('\''),
-            PHON_STRESS_2 | PHON_STRESS_3 => pending_stress.push(','),
-            PHON_STRESS_U | PHON_STRESS_PREV => {}
-            PHON_LENGTHEN => {
-                push_unit(":".to_string(), &mut word_units, &mut pending_stress);
-            }
-            0 if !pc.is_boundary => {}
-            c => {
-                if let Some(ph) = phdata.get(c) {
-                    if ph.typ == 1 && ph.program == 0 {
-                        match ph.std_length {
-                            4 => pending_stress.push('\''),
-                            2 | 3 => pending_stress.push(','),
-                            _ => {}
-                        }
-                    } else {
-                        // Type-1 phonemes that carry a program are *tone*
-                        // phonemes (Mandarin `55`/`214`/…), which C writes out
-                        // with `WritePhMnemonic` like any other phoneme.
-                        push_unit(ph.mnemonic_display(), &mut word_units, &mut pending_stress);
-                    }
-                }
-            }
-        }
-    }
-
-    flush_word(&mut out, &mut word_units, sep);
-    // A suppressed clause boundary (a period before a lowercase word, a comma
-    // between digits) leaves the surrounding separators behind; upstream prints
-    // a single space there.  With a space separator the doubling is intentional.
-    if sep != Some(' ') {
-        while out.contains("  ") {
-            out = out.replace("  ", " ");
-        }
-    }
-    // Word boundaries either side of a clause break leave stray spaces at the
-    // ends of lines (`'eI \n b'i:` where upstream writes `'eI\nb'i:`).
-    let out: String = out
-        .split('\n')
-        .map(str::trim)
-        .collect::<Vec<_>>()
-        .join("\n");
-    out.trim_end().to_string()
 }
 
 /// Map the `-b` value to an [`Encoding`].  1/unset = UTF-8, 2 = ISO-8859-1
@@ -1266,6 +1095,27 @@ fn parse_args(args: Vec<OsString>) -> Cli {
                 if let Some(p) = args.get(i + 1) {
                     cli.phonout = Some(PathBuf::from(p));
                     i += 1;
+                }
+            } else if s == "--preset" || s.starts_with("--preset=") {
+                let name = match s.strip_prefix("--preset=") {
+                    Some(v) => Some(v.to_string()),
+                    None => {
+                        i += 1;
+                        args.get(i).map(|a| a.to_string_lossy().into_owned())
+                    }
+                };
+                match name.as_deref().and_then(espeak_ng::Preset::from_name) {
+                    Some(p) => cli.preset = Some(p),
+                    None => {
+                        let names: Vec<&str> =
+                            espeak_ng::Preset::ALL.iter().map(|p| p.name()).collect();
+                        eprintln!(
+                            "unknown preset {:?}: choose one of {}",
+                            name.unwrap_or_default(),
+                            names.join(", ")
+                        );
+                        std::process::exit(1);
+                    }
                 }
             } else if let Some(rest) = s.strip_prefix("--sep=") {
                 cli.sep = parse_sep_value(rest);
@@ -1533,21 +1383,6 @@ fn parse_tie_value(s: &str) -> Option<char> {
     s.chars().next()
 }
 
-/// Insert `tie` inside a phoneme's name, before every character after the first
-/// that is a letter — C's `--tie` handling in `GetTranslatedPhonemeString`,
-/// which turns `tʃ` into `t͡ʃ` and leaves `ˈiː` alone.  Modifier letters and
-/// combining marks (U+02B0-U+036F) never take one.
-fn tie_unit(unit: &str, tie: char) -> String {
-    let mut out = String::with_capacity(unit.len() + 2);
-    for (i, c) in unit.chars().enumerate() {
-        if i > 0 && c.is_alphabetic() && !matches!(c as u32, 0x2b0..=0x36f) {
-            out.push(tie);
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn parse_sep_value(s: &str) -> Option<char> {
     if s == "z" {
         return Some('\u{200c}');
@@ -1593,6 +1428,8 @@ Speech (WAV only; playback not implemented)
                    espeak-word-v1<TAB>audio-ms<TAB>source-byte-offset
   -s -p -P -a      Speed, pitch, pitch range, amplitude (same ranges as upstream)
   -g <n>           Word gap, in units of 10 ms
+  --preset <name>  Voice settings by name: natural, clear, warm, female, or
+                   default (eSpeak NG's own). -s -p -P -g given too still apply
   -z               No pause at the end of the text
   -d <device>      Audio device (accepted; this port has no playback)
 

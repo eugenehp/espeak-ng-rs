@@ -1,0 +1,31 @@
+{
+  "name": "espeak-ng",
+  "version": "0.4.0",
+  "description": "eSpeak NG text-to-speech in pure Rust: text to IPA and 16-bit PCM, every language bundled",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT OR Apache-2.0",
+  "repository": "github:eugenehp/espeak-ng-rs",
+  "keywords": ["tts", "text-to-speech", "espeak", "ipa", "phonemes", "napi-rs"],
+  "files": ["index.js", "index.d.ts", "*.node"],
+  "engines": { "node": ">= 18" },
+  "napi": {
+    "binaryName": "espeak-ng",
+    "targets": [
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-pc-windows-msvc",
+      "aarch64-pc-windows-msvc"
+    ]
+  },
+  "scripts": {
+    "build": "napi build --platform --release",
+    "build:debug": "napi build --platform",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.0.0"
+  }
+}

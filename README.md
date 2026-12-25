@@ -7,7 +7,7 @@
 [![crates.io](https://img.shields.io/crates/v/espeak-ng.svg)](https://crates.io/crates/espeak-ng)
 [![docs.rs](https://docs.rs/espeak-ng/badge.svg)](https://docs.rs/espeak-ng)
 [![CI](https://github.com/eugenehp/espeak-ng-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/eugenehp/espeak-ng-rs/actions/workflows/ci.yml)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Live demo](https://img.shields.io/badge/demo-try%20in%20browser-b7410e.svg)](https://eugenehp.github.io/espeak-ng-rs/)
 
 [**Live demo**](https://eugenehp.github.io/espeak-ng-rs/) ·
@@ -56,6 +56,7 @@ that sounds the same.
 - [Command-line tool](#command-line-tool)
 - [Language data](#language-data)
 - [Cargo features](#cargo-features)
+- [Language bindings](#language-bindings)
 - [Performance](#performance)
 - [Compatibility and limitations](#compatibility-and-limitations)
 - [Development](#development)
@@ -68,10 +69,10 @@ Library:
 
 ```toml
 [dependencies]
-espeak-ng = "0.3"
+espeak-ng = "0.4"
 
 # Optional: embed the language data in your binary
-# espeak-ng = { version = "0.3", features = ["bundled-data"] }
+# espeak-ng = { version = "0.4", features = ["bundled-data"] }
 ```
 
 Command-line tool:
@@ -203,16 +204,38 @@ The engine reads compiled eSpeak NG data: `phondata`, `phontab`, `phonindex`,
 ships a full copy built from upstream eSpeak NG `master` (`ee9fa7cc`, 1.53.0-dev):
 123 dictionaries and 151 language definitions.
 
-You can provide the data in one of two ways.
+You can provide the data in one of several ways.
 
 **1. At runtime.** The data directory is looked up in this order:
 
 1. the `ESPEAK_DATA_PATH` environment variable
 2. `espeak-ng-data/` next to the running executable
 3. `espeak-ng-data/` in the current directory
-4. `/usr/share/espeak-ng-data` (a system eSpeak NG installation)
+4. the per-user data directory: `$XDG_DATA_HOME/espeak-ng-data` or
+   `~/.local/share/espeak-ng-data` (`%LOCALAPPDATA%\espeak-ng-data` on Windows)
+5. `/usr/share/espeak-ng-data` (a system eSpeak NG installation)
 
 Or pass it explicitly with `EspeakNg::with_data_dir(lang, path)`.
+
+Every [GitHub release](https://github.com/eugenehp/espeak-ng-rs/releases) carries
+the data as downloads: the whole set (`espeak-ng-data.tar.gz` / `.zip`), the
+core files without dictionaries (`espeak-ng-data-core.*`), each `<lang>_dict` on
+its own, a `manifest.json` listing every file's checksum and the dictionary each
+voice reads, and `SHA256SUMS`. The download scripts fetch and verify them into
+the per-user directory, where the CLI and every binding find them:
+
+```bash
+curl -fsSL https://github.com/eugenehp/espeak-ng-rs/releases/latest/download/get-espeak-ng-data.sh | sh
+curl -fsSL https://github.com/eugenehp/espeak-ng-rs/releases/latest/download/get-espeak-ng-data.sh | sh -s -- --lang en,de
+```
+
+```powershell
+irm https://github.com/eugenehp/espeak-ng-rs/releases/latest/download/get-espeak-ng-data.ps1 | iex
+```
+
+`--version v0.4.0` pins a release and `--dest DIR` picks the directory. The asset
+names carry no version, so `releases/latest/download/espeak-ng-data.tar.gz` is a
+stable link for scripts and Dockerfiles.
 
 **2. Embedded at compile time.** The data is published as separate crates under
 [`data-crates/`](data-crates/) and pulled in through Cargo features. At startup,
@@ -230,6 +253,17 @@ Embed only the languages you ship to keep binaries small. The related helpers ar
 `bundled_languages()`, `has_bundled_language()`, `install_bundled_language()` and
 `install_bundled_languages()`.
 
+**3. From memory.** Every data read goes through `espeak_ng::vfs`, which serves
+registered files ahead of the disk. Mount the bundled data without writing
+anything out, or hand over files where there is no filesystem (a browser):
+
+```rust
+let dir = espeak_ng::vfs::bundled_data_dir();              // feature "bundled-data"
+let engine = espeak_ng::EspeakNg::with_data_dir("en", dir)?;
+
+espeak_ng::vfs::add_file("/espeak-ng-data/en_dict", bytes); // any file, any path
+```
+
 ## Cargo features
 
 | Feature                            | Description                                                                                       |
@@ -242,6 +276,37 @@ Embed only the languages you ship to keep binaries small. The related helpers ar
 | `c-oracle`                         | Links `libespeak-ng` over FFI to compare against C in tests and benchmarks. Needs `pkg-config: espeak-ng`. |
 | `bundled-espeak`                   | Downloads and builds eSpeak NG 1.52.0 with CMake as a benchmark baseline.                          |
 | `wav-analysis`                     | WAV analysis tooling (pitch, energy, duration) and the `spectral` binary. For development.        |
+
+## Voice presets
+
+A preset chooses a voice variant, rate, pitch range and word gap together:
+`natural` (a calmer pace, livelier intonation), `clear` (slower, with clear
+word boundaries, for long listening), `warm` (`natural` on the lower `m1`
+voice) and `female` (`natural` on `f2`). `default` is eSpeak NG's own voice.
+They are eSpeak NG's own settings, so each still sounds like eSpeak NG.
+
+```rust
+let mut tts = espeak_ng::EspeakNg::new("en-us")?.with_preset(espeak_ng::Preset::Natural);
+tts.set_parameter(espeak_ng::Parameter::Rate, 180);   // explicit settings still apply
+```
+
+```bash
+espeak-ng-rs --preset natural -w out.wav "Hello there."
+```
+
+Every binding has them too (`preset=` / `set_preset`).
+
+## Language bindings
+
+[`bindings/`](bindings/) wraps the engine for other languages, each with the
+bundled data built in so nothing else needs installing: a **drop-in
+`libespeak-ng`** that exports eSpeak NG's own C API (existing C/C++ programs
+build against it unchanged, or load it in place of the C library), a C ABI of
+its own, and on top of it or of the Rust API directly, **Python**, **Node.js**,
+**WebAssembly** (browsers), **Go**, **C#/.NET**, **Swift**, **Java**,
+**Kotlin**, **Ruby** and **Zig**. They share one API — text to IPA, synthesis
+to 16-bit PCM, streaming, word events, voice listing — and each has its own
+tests. See [`bindings/README.md`](bindings/README.md).
 
 ## Performance
 
@@ -345,10 +410,20 @@ upstream project.
 
 ## License
 
-Licensed under the [GNU General Public License v3.0 or later](LICENSE), the
-same license as eSpeak NG.
+The `espeak-ng` library and command line are licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
 
 This is a from-scratch Rust implementation and does not copy C source from
-eSpeak NG. The bundled eSpeak NG data files keep their upstream license.
+eSpeak NG. The eSpeak NG data — `espeak-ng-data/` and the
+`espeak-ng-data-*` crates that ship it (dictionaries, phoneme tables, language
+and voice definitions) — keeps its upstream license,
+[GPL-3.0-or-later](LICENSE-GPL). Enabling `bundled-data` or any
+`bundled-data-<lang>` feature links that data into your binary, so a build
+that embeds it is subject to the GPL's terms; loading the data from a
+directory at run time keeps it separate.
 
 Copyright © 2026–2027 [Eugene Hauptmann](https://github.com/eugenehp)

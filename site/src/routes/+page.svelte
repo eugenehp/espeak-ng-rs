@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { resolve } from '$app/paths';
+	import { asset, resolve } from '$app/paths';
 	import Playground from '#lib/Playground.svelte';
 	import Seo from '#lib/Seo.svelte';
 	import Contributors from '#lib/Contributors.svelte';
@@ -32,6 +32,11 @@
 			href: '/docs#bundled-data'
 		},
 		{
+			title: 'Voice presets',
+			body: 'natural, clear, warm and female: eSpeak NG voice variants, pace and intonation chosen together, in the library, the CLI and every binding.',
+			href: '/docs#presets'
+		},
+		{
 			title: 'Drop-in CLI',
 			body: 'Installs an espeak-ng compatible command line, with IPA output and WAV to a file or stdout.',
 			href: '/docs#cli'
@@ -46,7 +51,7 @@
 		url: siteUrl,
 		codeRepository: repoUrl,
 		programmingLanguage: 'Rust',
-		license: 'https://www.gnu.org/licenses/gpl-3.0.html',
+		license: ['https://opensource.org/license/mit', 'https://www.apache.org/licenses/LICENSE-2.0'],
 		author: { '@type': 'Person', name: 'Eugene Hauptmann' },
 		keywords: 'text-to-speech, TTS, speech synthesis, eSpeak NG, IPA, phonemes, Rust, WebAssembly'
 	};
@@ -63,6 +68,7 @@
 	<div class="cta">
 		<a class="button primary" href="#demo">Try it in the browser</a>
 		<a class="button" href={resolve('/docs')}>Get started</a>
+		<a class="button" href={resolve('/bindings')}>Python, JS, Go, C#…</a>
 		<a class="button" href={crateUrl}>crates.io</a>
 		<a class="button" href={docsUrl}>API docs</a>
 	</div>
@@ -76,6 +82,24 @@
 		shared phoneme data once, then each language's dictionary the first time you use it.
 	</p>
 	<Playground />
+</section>
+
+<section id="presets">
+	<h2>Voice presets</h2>
+	<p class="muted">
+		The same sentence in eSpeak NG's own voice and in each
+		<a href={resolve('/docs') + '#presets'}>preset</a>, rendered by the engine in the demo above. Pick one
+		there under <em>Preset</em> to try it on your own text.
+	</p>
+	<p class="sample-text">“{data.samples.text}”</p>
+	<div class="samples">
+		{#each data.samples.voices as s (s.file)}
+			<figure class={["sample", { baseline: !s.sound }]}>
+				<figcaption><strong>{s.label}</strong> <span>{s.note}</span></figcaption>
+				<audio controls preload="none" src={asset(s.file as Parameters<typeof asset>[0])}></audio>
+			</figure>
+		{/each}
+	</div>
 </section>
 
 <section>
@@ -194,5 +218,34 @@ let (samples, rate) = engine.synth("hello world")?;`}</code></pre>
 		margin: 0;
 		color: var(--muted);
 		font-size: 0.95rem;
+	}
+	.sample-text {
+		font-style: italic;
+		margin: 0.5rem 0 1rem;
+	}
+	.samples {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+		gap: 0.8rem;
+	}
+	.sample {
+		margin: 0;
+		background: var(--card);
+		border: 1px solid var(--line);
+		border-radius: var(--radius);
+		padding: 0.8rem 1rem;
+	}
+	.sample.baseline {
+		border-style: dashed;
+	}
+	.sample figcaption {
+		margin-bottom: 0.5rem;
+	}
+	.sample figcaption span {
+		color: var(--muted);
+		font-size: 0.9rem;
+	}
+	.sample audio {
+		width: 100%;
 	}
 </style>

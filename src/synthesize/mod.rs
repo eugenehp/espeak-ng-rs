@@ -54,6 +54,7 @@ pub mod intonation;
 pub mod klatt;
 pub mod lang_prosody;
 pub mod phondata;
+pub mod presets;
 pub mod sample;
 pub mod setlengths;
 pub mod speech_player;
@@ -358,6 +359,43 @@ pub fn apply_echo(pcm: &mut [i16], delay: usize, amp: i32) {
             i,
             (pcm.at(i) as i32 + echo).clamp(i16::MIN as i32, i16::MAX as i32) as i16,
         );
+    }
+}
+
+/// [`apply_echo`] over a stream: carries the last `delay` output samples from
+/// one chunk to the next, so echoing the chunks one after another gives the
+/// same samples as echoing them joined — what lets a voice with an echo be
+/// streamed clause by clause.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct EchoStream {
+    delay: usize,
+    amp: i32,
+    /// The last `delay` output samples, oldest first once full.
+    history: std::collections::VecDeque<i16>,
+}
+
+impl EchoStream {
+    pub(crate) fn new(delay: usize, amp: i32) -> Self {
+        Self {
+            delay,
+            amp,
+            history: std::collections::VecDeque::with_capacity(delay),
+        }
+    }
+
+    /// Echo the next chunk in place.
+    pub(crate) fn process(&mut self, pcm: &mut [i16]) {
+        if self.delay == 0 || self.amp == 0 {
+            return;
+        }
+        for s in pcm.iter_mut() {
+            if self.history.len() == self.delay {
+                let delayed = self.history.pop_front().unwrap_or(0);
+                let echo = (i32::from(delayed) * self.amp) >> 8;
+                *s = (i32::from(*s) + echo).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            }
+            self.history.push_back(*s);
+        }
     }
 }
 
@@ -728,7 +766,7 @@ impl Synthesizer {
         let mut state = RenderState::new(&self.voice);
         let mut out =
             self.render_part(codes, phdata, word_marks, sentence_marks, sink, &mut state)?;
-        self.finish_render(&state, &mut out);
+        self.finish_render(&mut state, &mut out);
         Ok(out)
     }
 
@@ -872,6 +910,9 @@ impl Synthesizer {
         // Samples already handed to `sink`; marks are absolute, so they are
         // offset by everything flushed so far.
         let mut flushed = state.flushed;
+        // The echo runs over each clause as it is handed on, carrying its
+        // history across them.
+        let mut echo = std::mem::take(&mut state.echo);
         // Set when the sink asks to stop; the loop then unwinds cleanly.
         let mut stopped = false;
 
@@ -1004,10 +1045,10 @@ impl Synthesizer {
                         word_marks.push(start);
                     }
                     // A clause is complete: stream it now rather than holding
-                    // the whole utterance in memory.  The echo post-pass rings
-                    // across clause boundaries, so a voice with echo is never
-                    // split — it emits one final chunk instead.
-                    if let Some(sink) = sink.as_mut().filter(|_| self.voice.echo_amp == 0) {
+                    // the whole utterance in memory.  The echo, which rings
+                    // across clause boundaries, carries its history over.
+                    if let Some(sink) = sink.as_mut() {
+                        echo.process(&mut output_i16);
                         if sink(&output_i16, false) {
                             stopped = true;
                             break;
@@ -1249,13 +1290,14 @@ impl Synthesizer {
             wpm: state.wpm,
             clause_factor,
             started: true,
+            echo,
         };
         Ok(output_i16)
     }
 
     /// Close an utterance [`render_part`](Self::render_part) rendered: its
     /// trailing silence onto `out`, the audio not yet flushed.
-    fn finish_render(&self, state: &RenderState, out: &mut PcmBuffer) {
+    fn finish_render(&self, state: &mut RenderState, out: &mut PcmBuffer) {
         // End-of-utterance trailing silence (only when there was speech, and
         // not when a streaming sink asked to stop early).
         // Suppressed by `-z` (`no_final_pause`).
@@ -1270,9 +1312,10 @@ impl Synthesizer {
             out.extend(std::iter::repeat(0i16).take(sil_samples(ms, state.clause_factor)));
         }
 
-        // `+variant` echo post-pass (no-op unless a variant set it) — applied last
-        // so the echo tail can ring into the trailing silence.
-        apply_echo(out, self.voice.echo_delay_samples, self.voice.echo_amp);
+        // `+variant` echo (no-op unless a variant set it) over what has not been
+        // handed on yet — all of it when nothing streamed — applied last so the
+        // echo tail can ring into the trailing silence.
+        state.echo.process(out);
     }
 
     /// The language's prosody with the voice's own stress settings.
@@ -1416,8 +1459,7 @@ type ClauseSink<'s> = Option<&'s mut dyn FnMut(&[i16], bool) -> bool>;
 pub(crate) struct PartRenderer<'a> {
     synth: &'a Synthesizer,
     state: RenderState,
-    /// Audio not handed on yet: what came after a part's last clause, or with
-    /// an echo voice all of it, as the echo rings across the whole utterance.
+    /// Audio not handed on yet: what came after a part's last clause.
     held: PcmBuffer,
 }
 
@@ -1444,7 +1486,8 @@ impl<'a> PartRenderer<'a> {
         }
         // A part that didn't end on a clause boundary: its tail goes ahead of
         // the next part.
-        if !self.held.is_empty() && self.synth.voice.echo_amp == 0 {
+        if !self.held.is_empty() {
+            self.state.echo.process(&mut self.held);
             if sink(&self.held, false) {
                 self.state.stopped = true;
                 return Ok(true);
@@ -1471,7 +1514,7 @@ impl<'a> PartRenderer<'a> {
         if self.state.stopped {
             return;
         }
-        self.synth.finish_render(&self.state, &mut self.held);
+        self.synth.finish_render(&mut self.state, &mut self.held);
         sink(&self.held, true);
     }
 }
@@ -1502,6 +1545,8 @@ struct RenderState {
     clause_factor: f64,
     /// A part has been rendered (word 0's mark is down).
     started: bool,
+    /// The echo's history, across parts.
+    echo: EchoStream,
 }
 
 impl RenderState {
@@ -1528,6 +1573,7 @@ impl RenderState {
             wpm,
             clause_factor: setlengths::clause_pause_factor(wpm),
             started: false,
+            echo: EchoStream::new(voice.echo_delay_samples, voice.echo_amp),
         }
     }
 }

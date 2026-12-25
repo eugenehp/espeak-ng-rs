@@ -17,9 +17,37 @@ hand. It resolves the order from `cargo metadata`:
 4. `espeak-ng` — the library, last, once its dependencies resolve
 
 ```bash
-./scripts/publish.sh                  # plan: preflight, order, ETA. No writes.
+./scripts/publish.sh                  # in a terminal: an interactive menu over the modes below
+./scripts/publish.sh plan             # preflight, order, ETA. No writes.
+./scripts/publish.sh reuse            # keep published versions of unchanged data crates
 ./scripts/publish.sh package          # cargo package every crate, offline
 ./scripts/publish.sh publish          # the real thing
+```
+
+The menu offers the same modes, a scope (all crates, the library only, the
+data crates only, or a name pattern) and the options below as toggles, and
+runs each choice as the equivalent command line.
+
+### Reusing unchanged data crates
+
+A data crate is uploaded only when its data changed. For every data crate not
+yet on crates.io at its local version, the script downloads the latest
+published version (cached in `target/publish-cache/`) and compares its `data/`
+files byte for byte with the local ones. Where they match, the release reuses
+the published version instead of uploading the same dictionary again.
+
+`plan` lists those crates. `reuse` points each one — its `version`, and the
+library's dependency on it — back at its published version; commit that, and
+`publish` then uploads only what changed. `publish` refuses to start while an
+unchanged crate is still unpinned, since the library would otherwise depend on
+a version that is never uploaded; `--no-reuse` uploads such crates again
+instead. A typical release:
+
+```bash
+./scripts/publish.sh plan      # what changed, what is reused
+./scripts/publish.sh reuse     # pin the unchanged data crates
+git commit -am "release 0.x.y"
+./scripts/publish.sh publish
 ```
 
 ### Rate limits
@@ -101,6 +129,27 @@ and prints the `--from` command to pick up where it left off.
 with a fixed 10-second inter-crate delay and no freshness or index checks. It
 is kept for reference; prefer the shell script.
 
+## Release data
+
+When a GitHub release is published, `.github/workflows/release-data.yml` runs
+`scripts/package-data.sh` on the tagged tree and uploads the data to the
+release: `espeak-ng-data.tar.gz`/`.zip`, `espeak-ng-data-core.tar.gz`/`.zip`,
+every `<lang>_dict`, `manifest.json`, `SHA256SUMS` and the
+`get-espeak-ng-data.sh`/`.ps1` download scripts. Run the workflow by hand with
+a tag to attach the data to an older release. Locally:
+
+```bash
+./scripts/package-data.sh                    # into target/release-data
+sh scripts/get-espeak-ng-data.sh --base-url file://$PWD/target/release-data --dest /tmp/d --lang en
+```
+
+## Language bindings
+
+`bindings/` is a separate Cargo workspace, so `publish.sh` never sees it; each
+binding is released through its own registry (PyPI with maturin, npm with
+napi-rs and wasm-pack, NuGet, Maven, RubyGems, Go and Swift by tag). They carry
+the library's version — `bindings/README.md` lists every file that holds it.
+
 ## Before publishing the main crate
 
 1. Remove the `[patch.crates-io]` section from the root `Cargo.toml`.
@@ -110,11 +159,14 @@ is kept for reference; prefer the shell script.
 
 ## Versioning
 
-Every crate in the workspace - the library and all 125 data crates - carries
-the same version and is released together. Publishing a data crate whose bytes
-changed under a version that is already on crates.io is impossible, and letting
-the versions drift apart made it easy to miss that a crate needed a bump at
-all. One number for the whole workspace removes the question.
+The library carries the release version. A data crate is versioned by its
+content: bump the whole workspace for a release, and `publish.sh reuse` puts
+every data crate whose data did not change back on its published version, so
+only changed dictionaries get a new one. `generate_dict_crates.py` keeps each
+crate's version (a new language starts at the library's), and the freshness
+check still makes sure no crate ships data that differs from `espeak-ng-data/`
+— a drifted crate cannot hide behind an old version number, because reuse
+compares the bytes, not the numbers.
 
 ## Crate sizes (compressed `.crate` files)
 
@@ -148,28 +200,28 @@ After publication, users add to their `Cargo.toml`:
 ```toml
 [dependencies]
 # Core library (text → IPA + synthesis)
-espeak-ng = "0.2"
+espeak-ng = "0.4"
 
 # Optional: embed all data in the binary — no system eSpeak NG needed
-espeak-ng = { version = "0.2", features = ["bundled-data"] }
+espeak-ng = { version = "0.4", features = ["bundled-data"] }
 ```
 
 Or, for the split approach (pick only the languages you need):
 
 ```toml
 [dependencies]
-espeak-ng               = "0.2"
-espeak-ng-data-phonemes = "0.2"   # required for any language
-espeak-ng-data-dict-en  = "0.2"
-espeak-ng-data-dict-uk  = "0.2"
-# espeak-ng-data-dict-ru = "0.2"  # add Russian if needed
+espeak-ng               = "0.4"
+espeak-ng-data-phonemes = "0.4"   # required for any language
+espeak-ng-data-dict-en  = "0.4"
+espeak-ng-data-dict-uk  = "0.4"
+# espeak-ng-data-dict-ru = "0.4"  # add Russian if needed
 ```
 
 Or enable the generated selective features on the main crate:
 
 ```toml
 [dependencies]
-espeak-ng = { version = "0.2", features = ["bundled-data-en", "bundled-data-uk"] }
+espeak-ng = { version = "0.4", features = ["bundled-data-en", "bundled-data-uk"] }
 ```
 
 Then in code:

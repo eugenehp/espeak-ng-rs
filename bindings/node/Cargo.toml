@@ -1,0 +1,25 @@
+[package]
+name         = "espeak-ng-node"
+description  = "Node.js bindings for espeak-ng-rs, the pure-Rust eSpeak NG"
+version.workspace    = true
+edition.workspace    = true
+license.workspace    = true
+authors.workspace    = true
+repository.workspace = true
+publish      = false
+readme       = "README.md"
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default      = ["bundled-data"]
+bundled-data = ["espeak-ng/bundled-data"]
+
+[dependencies]
+espeak-ng.workspace = true
+napi        = { version = "3", default-features = false, features = ["napi6"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"

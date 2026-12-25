@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
 ### Changed
+
+- **The `espeak-ng` crate is now dual-licensed `MIT OR Apache-2.0`** (was
+  GPL-3.0-or-later). The `espeak-ng-data-*` crates carry eSpeak NG's data
+  and stay GPL-3.0-or-later; a binary that embeds them through `bundled-data`
+  or `bundled-data-<lang>` is subject to the GPL's terms.
 
 - **Each clause has its own intonation, as in C.** The port laid one tune
   over the whole text, so a sentence's pitch depended on the sentences after
@@ -20,6 +27,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged.
 
 ### Added
+
+- **Voice presets.** `Preset` (`natural`, `clear`, `warm`, `female`;
+  `default` is eSpeak NG's own voice) sets a voice variant, rate, pitch range
+  and word gap together: `EspeakNg::apply_preset`, `--preset <name>`, and in
+  every binding.
+- **Voices with an echo stream clause by clause.** Variants with an `echo`
+  line (`+f2`, `+f3`, …) used to arrive as one final chunk; the echo now
+  carries its history from one chunk to the next, so they stream like any
+  other voice and the chunks still add up to `synth()` exactly.
+- **A drop-in `libespeak-ng`** (`bindings/compat`): eSpeak NG's own C API —
+  `speak_lib.h`, `espeak_ng.h` and `encoding.h`, every public symbol, same
+  types and struct layouts — on top of espeak-ng-rs, with the data built in.
+  C and C++ programs build against it unchanged, and programs linked against
+  the C library run on it through `LD_LIBRARY_PATH`/`DYLD_LIBRARY_PATH`.
+  `install.sh` installs it as `libespeak-ng.so.1` / `libespeak-ng.1.dylib`
+  with headers and a pkg-config file. A test built against eSpeak NG's headers
+  gives the same transcript on the C library (1.52, 1.51) and on this one, but
+  for three documented details.
+- `EspeakNg::text_to_phonemes_formatted` and `PhonemeFormat`: phonemes as IPA
+  or eSpeak's ASCII mnemonics, with a separator or tie — the `phonememode` of
+  `espeak_TextToPhonemes`. The mnemonic writer behind `espeak-ng -x` moved
+  into the library as `translate::mnemonics`.
+- **Language bindings** in `bindings/`: a C ABI (`libespeak_ng_rs` and
+  `espeak_ng_rs.h`, symbols prefixed `espeak_rs_`), and Python (PyO3),
+  Node.js (napi-rs), WebAssembly (wasm-bindgen), Go, C#/.NET, Swift, Java
+  (FFM API), Kotlin, Ruby and Zig. All expose text to IPA, synthesis,
+  streaming, word events, voices and the speech parameters; each has its own
+  tests, and all but the browser build (which takes the files it needs at
+  run time) have the data for every language built in.
+- **The data as release downloads.** Each GitHub release now carries the
+  eSpeak NG data: the whole set and the core files without dictionaries (as
+  `.tar.gz` and `.zip`), every dictionary on its own, a `manifest.json` with
+  checksums and each voice's dictionary, and `SHA256SUMS`, under names with no
+  version so `releases/latest/download/…` links stay stable.
+  `get-espeak-ng-data.sh` and `get-espeak-ng-data.ps1` fetch all of it or
+  chosen languages, verify it and install it per user.
+- **A per-user data directory.** The default data search now looks in
+  `$XDG_DATA_HOME/espeak-ng-data` / `~/.local/share/espeak-ng-data`
+  (`%LOCALAPPDATA%\espeak-ng-data` on Windows), where the download scripts
+  install, before the system directory. `translate::user_data_dir()` returns
+  it.
+- **`espeak_ng::vfs`: data served from memory.** Every read of the data
+  directory now goes through it; files registered with `vfs::add_file` /
+  `vfs::add_files` are served ahead of the disk under any path, so the engine
+  runs without a filesystem (the wasm-bindgen build). With `bundled-data`,
+  `vfs::mount_bundled_data` and `vfs::bundled_data_dir` use the embedded data
+  without writing it out, and give the same output as the installed copy.
 
 - **`synth_streaming` no longer waits for the whole text.** It translates
   and renders a run of sentences at a time, so the first chunk comes after

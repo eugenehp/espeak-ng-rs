@@ -13,6 +13,7 @@ export const pages = [
 	{ path: '/', label: 'Home' },
 	{ path: '/docs', label: 'Docs' },
 	{ path: '/examples', label: 'Examples' },
+	{ path: '/bindings', label: 'Bindings' },
 	{ path: '/languages', label: 'Languages' },
 	{ path: '/changelog', label: 'Changelog' }
 ] as const;

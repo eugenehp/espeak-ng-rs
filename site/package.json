@@ -8,6 +8,7 @@
 		"dev": "npm run assets && vite dev",
 		"build": "npm run assets && vite build",
 		"preview": "vite preview",
+		"preview:lan": "vite preview --host 0.0.0.0 --port 4173",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"prepare": "svelte-kit sync || echo \"\""
 	},

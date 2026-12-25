@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A self-checking console program: `dotnet run` exits non-zero on failure. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../EspeakNg/EspeakNg.csproj" />
+    <!-- The library from a local release build in bindings/ (target/release). -->
+    <!-- Wildcards, so a platform's file that is absent is simply skipped. -->
+    <None Include="../../target/release/*espeak_ng_rs.dylib;../../target/release/*espeak_ng_rs.so;../../target/release/*espeak_ng_rs.dll"
+          CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

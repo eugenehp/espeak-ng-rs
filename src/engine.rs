@@ -62,6 +62,20 @@ pub struct TextToPhonemesOptions {
     pub markup: bool,
 }
 
+/// How [`EspeakNg::text_to_phonemes_formatted`] writes phonemes: the
+/// `phonememode` of C's `espeak_TextToPhonemes` and the `-x`/`--ipa`/`--sep`/
+/// `--tie` options of the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PhonemeFormat {
+    /// IPA (`həlˈəʊ`) rather than eSpeak's ASCII mnemonics (`h@l'oU`).
+    pub ipa: bool,
+    /// A character between phoneme names (C's bits 8-23).
+    pub separator: Option<char>,
+    /// A character inside multi-letter phoneme names, e.g. U+0361 for `t͡ʃ`
+    /// (C's `espeakPHONEMES_TIE` with the character in bits 8-23).
+    pub tie: Option<char>,
+}
+
 // ---------------------------------------------------------------------------
 // Parameter – mirrors espeak_PARAMETER
 // ---------------------------------------------------------------------------
@@ -321,6 +335,34 @@ pub struct WordEvent {
     pub end_ms: u32,
 }
 
+/// Voice presets.
+impl EspeakNg {
+    /// Apply a [`Preset`](crate::synthesize::presets::Preset): a voice
+    /// variant, rate, pitch, pitch range and word gap chosen together. The
+    /// language stays, and so does a variant you chose unless the preset
+    /// brings its own; [`Preset::Default`](crate::synthesize::presets::Preset::Default)
+    /// puts everything, variant included, back to eSpeak NG's defaults.
+    pub fn apply_preset(&mut self, preset: crate::synthesize::presets::Preset) {
+        let s = preset.settings();
+        let base = self.voice_spec.effective_lang().to_string();
+        match (s.variant, preset) {
+            (Some(v), _) => self.set_voice(&format!("{base}+{v}")),
+            (None, crate::synthesize::presets::Preset::Default) => self.set_voice(&base),
+            (None, _) => {}
+        }
+        self.set_parameter(Parameter::Rate, s.rate);
+        self.set_parameter(Parameter::Pitch, s.pitch);
+        self.set_parameter(Parameter::Range, s.range);
+        self.set_parameter(Parameter::WordGap, s.word_gap);
+    }
+
+    /// Builder-style [`apply_preset`](Self::apply_preset).
+    pub fn with_preset(mut self, preset: crate::synthesize::presets::Preset) -> Self {
+        self.apply_preset(preset);
+        self
+    }
+}
+
 /// A source span: `(byte offset, byte length)` in the input text.
 type TextSpan = (usize, usize);
 
@@ -467,7 +509,7 @@ impl EspeakNg {
 
     /// Initialise the engine pointing at an explicit data directory.
     pub fn with_data_dir(lang: &str, data_dir: &Path) -> Result<Self> {
-        if !data_dir.exists() {
+        if !crate::vfs::exists(data_dir) {
             return Err(Error::DataPath(format!(
                 "espeak-ng data directory not found: {}",
                 data_dir.display()
@@ -723,6 +765,31 @@ impl EspeakNg {
         self.make_translator()?.text_to_ipa_clauses(text)
     }
 
+    /// Translate text to phonemes as IPA or as eSpeak's ASCII mnemonics, with
+    /// an optional separator between phonemes and tie inside them — C's
+    /// `espeak_TextToPhonemes` with its `phonememode`, and `espeak-ng -x`.
+    /// Clauses are separated by newlines.
+    pub fn text_to_phonemes_formatted(&self, text: &str, format: PhonemeFormat) -> Result<String> {
+        let mut translator = self.make_translator()?;
+        translator.options.ipa_separator = format.separator;
+        translator.options.ipa_tie = format.tie;
+        if format.ipa {
+            return translator.text_to_ipa(text);
+        }
+        let codes = translator.translate_to_codes_tonic(text, true)?;
+        let mut phdata = self.load_phdata()?;
+        let lang = translator.options.lang.clone();
+        crate::translate::select_phoneme_table(&mut phdata, &self.data_dir, &lang)?;
+        Ok(crate::translate::mnemonics::phoneme_mnemonics(
+            &codes,
+            &phdata,
+            format.separator,
+            format.tie,
+            &self.data_dir,
+            &lang,
+        ))
+    }
+
     /// Translate text to IPA with configurable output formatting.
     ///
     /// Stress marks are retained in all modes. Use [`TextToPhonemesOptions::default`]
@@ -844,11 +911,12 @@ impl EspeakNg {
         } else {
             pcm
         };
-        if (self.post_pitch - 1.0).abs() > 1e-3 {
+        let pcm = if (self.post_pitch - 1.0).abs() > 1e-3 {
             crate::synthesize::tempo::change_pitch(&pcm, self.post_pitch, rate)
         } else {
             pcm
-        }
+        };
+        pcm
     }
 
     /// Synthesize a plain (icon-free) text run through the normal pipeline.
@@ -1594,7 +1662,6 @@ impl EspeakNg {
                 tone_adjust = crate::synthesize::wavegen::set_tone_adjust(&points);
             }
         }
-
         // Map volume (0–200) to amplitude (0–100)
         let amplitude = (volume / 2).clamp(0, 100);
 

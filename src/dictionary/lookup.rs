@@ -368,7 +368,8 @@ pub fn lookup(dict: &Dictionary, word: &str, ctx: &LookupCtx) -> Option<LookupRe
     // suffix off added, or without a doubled last letter (`SUFX_D`: Dutch
     // "bevendde" − `e` is "bevendd", listed as "bevend").
     let n = word_bytes.len();
-    let retry = if ctx.end_flags & super::FLAG_SUFX_E_ADDED != 0 && word_bytes.last() == Some(&b'e') {
+    let retry = if ctx.end_flags & super::FLAG_SUFX_E_ADDED != 0 && word_bytes.last() == Some(&b'e')
+    {
         true
     } else {
         ctx.end_flags & super::SUFX_D != 0 && word_bytes.get(n - 1) == word_bytes.get(n - 2)

@@ -24,6 +24,15 @@
 	let variant = $state('');
 	let rate = $state(175);
 	let pitch = $state(50);
+	/** A voice preset; '' is eSpeak NG's own voice. */
+	let sound = $state('');
+	const sounds = [
+		['', 'eSpeak NG (default)'],
+		['natural', 'Natural'],
+		['warm', 'Warm'],
+		['female', 'Female'],
+		['clear', 'Clear']
+	] as const;
 
 	let busy = $state(false);
 	let error = $state('');
@@ -37,7 +46,10 @@
 	/** Plays the streamed clauses; set until the last has played. */
 	let live = $state<StreamPlayer>();
 	let paused = $state(false);
-	/** The run in progress, so "Speak again" can wait for it to wind down. */
+	/** The finished clip's playback, from the `<audio>` element's events. */
+	let clipPlaying = $state(false);
+	let clipPausedMidway = $state(false);
+	/** The run in progress. */
 	let running: Promise<void> = Promise.resolve();
 
 	onMount(() => {
@@ -65,7 +77,7 @@
 		};
 	});
 
-	const options = () => ({ voice, variant, rate, pitch, text });
+	const options = () => ({ voice, variant, rate, pitch, sound, text });
 
 	/** The `fmt ` facts and length of a PCM WAV, walking its chunks rather than assuming a 44-byte header. */
 	function wavInfo(buf: ArrayBuffer) {
@@ -125,24 +137,74 @@
 		paused = false;
 	}
 
-	/** Pause or resume the streamed playback; synthesis carries on either way. */
-	async function togglePause() {
-		if (!live) return;
-		await (paused ? live.resume() : live.pause());
-		paused = live?.paused ?? false;
+	// The transport buttons work on whichever is playing: the live stream while
+	// it is being made, or the finished clip in the <audio> element after.
+
+	/** Play from the start: the stream again, keeping up with what is still being
+	 * made, or the last clip; with nothing made yet, speak the text. */
+	function play() {
+		if (live) {
+			live.restart();
+			paused = false;
+		} else if (audioUrl && audioEl) {
+			audioEl.currentTime = 0;
+			audioEl.play().catch(() => {});
+		} else {
+			speak();
+		}
 	}
 
-	/** Play the streamed audio again from the start, keeping up with what is still being made. */
-	function fromStart() {
-		live?.restart();
-		paused = false;
+	/** Pause playback; synthesis carries on. */
+	async function pause() {
+		if (live) {
+			await live.pause();
+			paused = live?.paused ?? false;
+		} else {
+			audioEl?.pause();
+		}
 	}
 
-	/** The Stop button: silence the playback and cancel whatever the engine is still doing. */
+	/** Carry on from where it was paused. */
+	async function resume() {
+		if (live) {
+			await live.resume();
+			paused = live?.paused ?? false;
+		} else {
+			audioEl?.play().catch(() => {});
+		}
+	}
+
+	/** Silence the playback, rewind the clip, and cancel whatever the engine is still doing. */
 	function stop() {
 		if (busy) engine?.cancel();
 		silence();
+		if (audioEl) {
+			audioEl.pause();
+			audioEl.currentTime = 0;
+		}
 	}
+
+	const canPause = $derived((live !== undefined && !paused) || clipPlaying);
+	const canResume = $derived((live !== undefined && paused) || (!live && clipPausedMidway));
+	const canStop = $derived(busy || live !== undefined || clipPlaying || clipPausedMidway);
+
+	/** The settings the current clip was made with, to tell when the text or a
+	 * setting has changed since and "Play" should become "Speak" again. */
+	let renderedKey = $state('');
+	const stale = $derived(JSON.stringify(options()) !== renderedKey);
+
+	/** What the one main button does now. */
+	const main = $derived(
+		canPause
+			? { label: '❚❚ Pause', title: 'Pause playback', act: pause }
+			: canResume
+				? { label: '▶ Resume', title: 'Carry on where it was paused', act: resume }
+				: busy
+					? { label: 'Rendering…', title: 'Synthesizing the text', act: undefined }
+					: audioUrl && !stale
+						? { label: '▶ Play', title: 'Play it again, without synthesizing again', act: play }
+						: { label: '▶ Speak', title: 'Synthesize the text and play it', act: speak }
+	);
 
 	/**
 	 * Stream `opts`, playing each clause back to back as it arrives, and return
@@ -180,13 +242,6 @@
 		if (engine && !busy) running = run(engine);
 	}
 
-	/** Stop whatever is playing or being made, and speak the text again with the settings as they are now. */
-	async function speakAgain() {
-		stop();
-		await running;
-		speak();
-	}
-
 	async function run(engine: Engine) {
 		busy = true;
 		error = '';
@@ -205,6 +260,7 @@
 			if (audioUrl) URL.revokeObjectURL(audioUrl);
 			audioUrl = URL.createObjectURL(new Blob([a.wav], { type: 'audio/wav' }));
 			audioName = wavName(opts);
+			renderedKey = JSON.stringify(opts);
 			ipa = p?.ipa ?? '';
 			const format =
 				`${info.sampleRate / 1000} kHz, ${info.bits}-bit` +
@@ -284,6 +340,21 @@
 				{/each}
 			</select>
 		</label>
+		<label title="Voice presets: a variant, pace and intonation. Choosing one sets its pace; the sliders still adjust it.">
+			Preset
+			<select
+				bind:value={sound}
+				onchange={() => {
+					// Each preset's own pace and pitch, which the sliders then adjust.
+					rate = ({ '': 175, clear: 160 } as Record<string, number>)[sound] ?? 165;
+					pitch = 50;
+				}}
+			>
+				{#each sounds as [value, label] (value)}
+					<option {value}>{label}</option>
+				{/each}
+			</select>
+		</label>
 		<label>
 			Rate <span class="value">{rate} wpm</span>
 			<input type="range" min="80" max="450" step="5" bind:value={rate} />
@@ -295,23 +366,22 @@
 	</div>
 
 	<div class="actions">
+		<!-- One button for the whole cycle: Speak, then Pause / Resume while it
+		     plays, then Play to hear it again until the text or a setting changes. -->
 		<button
 			type="button"
-			class="primary"
-			onclick={busy || live ? speakAgain : speak}
-			disabled={!manifest || !text.trim()}
-			title={busy || live ? 'Start over with the current voice, rate and pitch' : undefined}
+			class="primary main"
+			onclick={() => main.act?.()}
+			disabled={!manifest || !main.act || (main.act === speak && !text.trim())}
+			title={main.title}
+			aria-label={main.label.replace(/^\W+\s*/, '')}
 		>
-			{busy || live ? 'Speak again' : 'Speak'}
+			{main.label}
 		</button>
+		{#if canStop}
+			<button type="button" class="stop" onclick={stop} title="Stop playback and synthesis" aria-label="Stop">■ Stop</button>
+		{/if}
 		<button type="button" onclick={transcribe} disabled={!manifest || busy || !text.trim()}>Show IPA</button>
-		{#if live}
-			<button type="button" onclick={togglePause} aria-pressed={paused}>{paused ? 'Resume' : 'Pause'}</button>
-			<button type="button" onclick={fromStart} title="Play again from the beginning">From start</button>
-		{/if}
-		{#if busy || live}
-			<button type="button" onclick={stop}>Stop</button>
-		{/if}
 		<label class="toggle" title="Play each clause as soon as it is rendered">
 			<input type="checkbox" bind:checked={streaming} disabled={busy} />
 			Stream
@@ -338,7 +408,23 @@
 
 	{#if audioUrl}
 		<!-- svelte-ignore a11y_media_has_caption -->
-		<audio src={audioUrl} controls bind:this={audioEl}></audio>
+		<audio
+			src={audioUrl}
+			controls
+			bind:this={audioEl}
+			onplay={() => {
+				clipPlaying = true;
+				clipPausedMidway = false;
+			}}
+			onpause={() => {
+				clipPlaying = false;
+				clipPausedMidway = !!audioEl && audioEl.currentTime > 0 && !audioEl.ended;
+			}}
+			onended={() => {
+				clipPlaying = false;
+				clipPausedMidway = false;
+			}}
+		></audio>
 	{/if}
 
 	{#if ipa}
@@ -464,5 +550,8 @@
 		background: var(--code);
 		border-radius: 8px;
 		padding: 0.75rem 1rem;
+	}
+	.main {
+		min-width: 7.5rem;
 	}
 </style>

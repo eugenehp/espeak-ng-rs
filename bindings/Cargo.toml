@@ -1,0 +1,28 @@
+# The language bindings. A workspace of its own, kept out of the root one so
+# none of these crates joins the crates.io publish set (`scripts/publish.sh`
+# walks the root workspace); each is released through its own ecosystem.
+#
+#   c/       C ABI (cdylib + staticlib + header) — also what Go, C#, Swift,
+#            Java, Kotlin, Ruby and Zig load
+#   compat/  a drop-in libespeak-ng: eSpeak NG's own C API
+#   python/  PyO3 extension, built with maturin
+#   node/    Node.js addon, built with napi-rs
+#   wasm/    wasm-bindgen module for browsers and other JS runtimes
+[workspace]
+members = ["c", "compat", "python", "node", "wasm"]
+resolver = "2"
+
+[workspace.package]
+version      = "0.4.0"
+edition      = "2021"
+license      = "MIT OR Apache-2.0"
+authors      = ["Eugene Hauptmann"]
+repository   = "https://github.com/eugenehp/espeak-ng-rs"
+
+[workspace.dependencies]
+espeak-ng = { path = "..", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

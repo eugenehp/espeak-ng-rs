@@ -4,13 +4,17 @@
 //   static/data/                the espeak-ng data the engine reads
 //   static/data/manifest.json   which files to load, and the voice list
 //   src/lib/generated/site.json the voice list and contributors, for the pages
+//   static/samples/*.wav        one sentence in each voice preset, rendered by
+//                               the engine above, for the home page
 //
 // The worker loads the shared files once and a language's dictionary when the
 // language is first used, so the page never fetches all 30 MB.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { WASI } from 'node:wasi';
 
 const site = path.resolve(import.meta.dirname, '..');
 const repo = path.resolve(site, '..');
@@ -152,6 +156,44 @@ fs.writeFileSync(
 	) + '\n'
 );
 
+// --- samples --------------------------------------------------------------
+
+// The same sentence with eSpeak NG's own voice and each preset,
+// rendered by the engine the demo runs, under Node's WASI.
+const sampleText = 'The birch canoe slid on the smooth planks, and the sun rose over the quiet lake.';
+const samples = [
+	{ sound: '', label: 'eSpeak NG', note: 'the default, identical to C' },
+	{ sound: 'natural', label: 'Natural', note: 'calmer pace, livelier intonation' },
+	{ sound: 'warm', label: 'Warm', note: 'natural, on a lower voice' },
+	{ sound: 'female', label: 'Female', note: 'natural, on the f2 voice' },
+	{ sound: 'clear', label: 'Clear', note: 'slower and plainer, for long listening' }
+];
+const samplesOut = path.join(out, 'samples');
+fs.rmSync(samplesOut, { recursive: true, force: true });
+fs.mkdirSync(samplesOut, { recursive: true });
+const wasmModule = await WebAssembly.compile(fs.readFileSync(path.join(out, 'espeak-ng-web.wasm')));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'espeak-samples-'));
+fs.writeFileSync(path.join(tmp, 'text'), sampleText);
+for (const s of samples) {
+	s.file = `samples/${s.sound || 'default'}.wav`;
+	const stdin = fs.openSync(path.join(tmp, 'text'), 'r');
+	const stdout = fs.openSync(path.join(out, s.file), 'w');
+	const rate = { '': 175, clear: 160 }[s.sound] ?? 165;
+	const wasi = new WASI({
+		version: 'preview1',
+		args: ['espeak-ng-web', 'wav', 'en-us', String(rate), '50', s.sound],
+		preopens: { '/data': src },
+		stdin,
+		stdout,
+		returnOnExit: true
+	});
+	const code = wasi.start(await WebAssembly.instantiate(wasmModule, wasi.getImportObject()));
+	fs.closeSync(stdin);
+	fs.closeSync(stdout);
+	if (code !== 0) throw new Error(`assets: rendering the ${s.label} sample failed (${code})`);
+}
+fs.rmSync(tmp, { recursive: true, force: true });
+
 // --- contributors ---------------------------------------------------------
 
 // From the GitHub API, which links commits to accounts; `anon=1` adds the
@@ -189,9 +231,17 @@ fs.mkdirSync(generated, { recursive: true });
 fs.writeFileSync(
 	path.join(generated, 'site.json'),
 	JSON.stringify(
-		{ voices: voices.map(({ id, name, family }) => ({ id, name, family })), variants, dicts: dicts.length, contributors: await contributors() },
+		{
+			voices: voices.map(({ id, name, family }) => ({ id, name, family })),
+			variants,
+			dicts: dicts.length,
+			samples: { text: sampleText, voices: samples },
+			contributors: await contributors()
+		},
 		null,
 		'\t'
 	) + '\n'
 );
-console.log(`assets: ${voices.length} voices, ${variants.length} variants, ${dicts.length} dictionaries`);
+console.log(
+	`assets: ${voices.length} voices, ${variants.length} variants, ${dicts.length} dictionaries, ${samples.length} samples`
+);

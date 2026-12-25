@@ -10,11 +10,13 @@
 		['data', 'Data directory'],
 		['bundled-data', 'Bundled data'],
 		['engine', 'Voices and parameters'],
+		['presets', 'Voice presets'],
 		['ipa', 'IPA output'],
 		['audio', 'Audio output'],
 		['cli', 'Command line'],
 		['features', 'Cargo features'],
 		['wasm', 'WebAssembly'],
+		['bindings', 'Other languages'],
 		['limitations', 'Known limitations']
 	] as const;
 </script>
@@ -88,6 +90,11 @@ let (pcm, rate) = espeak_ng::text_to_pcm("en", "hi")?;`}</code></pre>
 			<li>the <code>ESPEAK_DATA_PATH</code> environment variable;</li>
 			<li><code>espeak-ng-data/</code> next to the running executable;</li>
 			<li><code>espeak-ng-data/</code> in the current directory;</li>
+			<li>
+				the per-user directory: <code>$XDG_DATA_HOME/espeak-ng-data</code> or
+				<code>~/.local/share/espeak-ng-data</code>, <code>%LOCALAPPDATA%\espeak-ng-data</code> on
+				Windows;
+			</li>
 			<li><code>/usr/share/espeak-ng-data</code>, the system install.</li>
 		</ol>
 		<p>
@@ -97,20 +104,50 @@ let (pcm, rate) = espeak_ng::text_to_pcm("en", "hi")?;`}</code></pre>
 			<code>lang/</code>, voice variants, MBROLA voice definitions and the phoneme tables.
 		</p>
 
+		<h3>Downloading the data</h3>
+		<p>
+			Each <a href="{repoUrl}/releases">release</a> carries the data as downloads: the whole set
+			(<code>espeak-ng-data.tar.gz</code> or <code>.zip</code>), the core files without dictionaries
+			(<code>espeak-ng-data-core.*</code>), every <code>&lt;lang&gt;_dict</code> on its own, a
+			<code>manifest.json</code> with each file's checksum and the dictionary each voice reads, and
+			<code>SHA256SUMS</code>. The download scripts verify the files and put them in the per-user
+			directory, where the command line and every <a href={resolve('/bindings')}>binding</a> find them:
+		</p>
+		<pre data-lang="bash"><code>{`# everything
+curl -fsSL https://github.com/eugenehp/espeak-ng-rs/releases/latest/download/get-espeak-ng-data.sh | sh
+# the core files and two languages, from a given release
+curl -fsSL https://github.com/eugenehp/espeak-ng-rs/releases/latest/download/get-espeak-ng-data.sh \\
+    | sh -s -- --lang en,de --version v{%version%}
+# Windows (PowerShell)
+irm https://github.com/eugenehp/espeak-ng-rs/releases/latest/download/get-espeak-ng-data.ps1 | iex`}</code></pre>
+		<p>
+			The file names carry no version, so
+			<code>releases/latest/download/espeak-ng-data.tar.gz</code> is a stable link for scripts and
+			container images.
+		</p>
+
 		<h2 id="bundled-data">Bundled data</h2>
 		<p>
 			To ship without a system install, the data is published as crates and embedded at compile time.
 			Enable everything, or only the languages you need, then write the files out at start-up:
 		</p>
 		<pre data-lang="toml"><code>{`# Cargo.toml
-espeak-ng = { version = "0.3", features = ["bundled-data"] }            # all languages
-espeak-ng = { version = "0.3", features = ["bundled-data-en", "bundled-data-uk"] }`}</code></pre>
+espeak-ng = { version = "{%version%}", features = ["bundled-data"] }            # all languages
+espeak-ng = { version = "{%version%}", features = ["bundled-data-en", "bundled-data-uk"] }`}</code></pre>
 		<pre data-lang="rust"><code>{`let dir = std::env::temp_dir().join("espeak-ng-data");
 espeak_ng::install_bundled_languages(&dir, &["en", "uk"])?; // or install_bundled_data(&dir)
 let engine = espeak_ng::EspeakNg::with_data_dir("uk", &dir)?;
 
 espeak_ng::bundled_languages();          // which languages this build embeds
 espeak_ng::has_bundled_language("uk");   // true`}</code></pre>
+		<p>
+			Or skip the disk: every data read goes through <code>espeak_ng::vfs</code>, which serves files
+			registered in memory ahead of the disk, under any path.
+		</p>
+		<pre data-lang="rust"><code>{`let dir = espeak_ng::vfs::bundled_data_dir();   // the bundled data, mounted in memory
+let engine = espeak_ng::EspeakNg::with_data_dir("en", dir)?;
+
+espeak_ng::vfs::add_file("/espeak-ng-data/en_dict", bytes);   // any file, e.g. where there is no filesystem`}</code></pre>
 
 		<h2 id="engine">Voices and parameters</h2>
 		<p>
@@ -133,6 +170,21 @@ engine.set_voice_by_spec(VoiceSpec::builder().language("en").gender(Gender::Fema
 			<code>find_voice</code> picks the best match for a language, name and gender, as
 			<code>espeak_ng_SetVoiceByProperties</code> does.
 		</p>
+
+		<h2 id="presets">Voice presets</h2>
+		<p>
+			A preset chooses a voice variant, rate, pitch range and word gap together: <code>natural</code> (a
+			calmer pace, livelier intonation), <code>clear</code> (slower, with clear word boundaries, for long
+			listening), <code>warm</code> (<code>natural</code> on the lower <code>m1</code> voice) and
+			<code>female</code> (<code>natural</code> on <code>f2</code>); <code>default</code> is eSpeak NG's
+			own voice. They are eSpeak NG's own settings, so each still sounds like eSpeak NG.
+		</p>
+		<pre data-lang="rust"><code>{`use espeak_ng::{EspeakNg, Parameter, Preset};
+
+let mut engine = EspeakNg::new("en-us")?.with_preset(Preset::Natural);
+engine.set_parameter(Parameter::Rate, 180);    // settings given afterwards still apply`}</code></pre>
+		<pre data-lang="bash"><code>{`espeak-ng-rs --preset natural -w out.wav "Hello there."`}</code></pre>
+		<p>Every <a href={resolve('/bindings')}>binding</a> has them too.</p>
 
 		<h2 id="ipa">IPA output</h2>
 		<p>
@@ -210,6 +262,13 @@ espeak-ng-rs --help`}</code></pre>
 		<pre data-lang="bash"><code>{`cargo build --release --target wasm32-wasip1 --manifest-path site/wasm/Cargo.toml
 echo "hello" | wasmtime run --dir espeak-ng-data::/data \\
     site/wasm/target/wasm32-wasip1/release/espeak-ng-web.wasm ipa en-us 175 50`}</code></pre>
+
+		<h2 id="bindings">Other languages</h2>
+		<p>
+			The engine is also available from C, C++, Python, Node.js, the browser (wasm-bindgen), Go, C#,
+			Swift, Java, Kotlin, Ruby and Zig, each with every language's data built in. See
+			<a href={resolve('/bindings')}>Language bindings</a>.
+		</p>
 
 		<h2 id="limitations">Known limitations</h2>
 		<ul>

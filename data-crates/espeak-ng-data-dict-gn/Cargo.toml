@@ -7,6 +7,7 @@ license     = "GPL-3.0-or-later"
 authors     = ["Eugene Hauptmann"]
 repository  = "https://github.com/eugenehp/espeak-ng-rs"
 homepage    = "https://github.com/eugenehp/espeak-ng-rs"
+readme      = "README.md"
 
 keywords    = ["espeak", "tts", "gn", "dictionary", "data"]
 categories  = ["multimedia::audio", "accessibility"]
@@ -14,5 +15,6 @@ categories  = ["multimedia::audio", "accessibility"]
 include = [
     "build.rs",
     "src/**",
+    "README.md",
     "data/gn_dict",
 ]

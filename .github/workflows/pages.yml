@@ -7,7 +7,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
-    paths: ["site/**", "src/**", "espeak-ng-data/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "src/**", "espeak-ng-data/**", "Cargo.toml", "CHANGELOG.md", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:

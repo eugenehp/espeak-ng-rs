@@ -1,0 +1,25 @@
+[package]
+name         = "espeak-ng-compat"
+description  = "A drop-in replacement for libespeak-ng (speak_lib.h / espeak_ng.h) built on espeak-ng-rs"
+version.workspace    = true
+edition.workspace    = true
+license.workspace    = true
+authors.workspace    = true
+repository.workspace = true
+publish      = false
+readme       = "README.md"
+
+[lib]
+# Built as libespeak_ng_compat; `install.sh` installs it as libespeak-ng, with
+# the soname / install name C programs link against.
+name       = "espeak_ng_compat"
+crate-type = ["cdylib", "staticlib"]
+
+[features]
+# Embed every language's data: espeak_Initialize(…, NULL, …) then works with no
+# espeak-ng-data installed. A path passed to espeak_Initialize still wins.
+default      = ["bundled-data"]
+bundled-data = ["espeak-ng/bundled-data"]
+
+[dependencies]
+espeak-ng.workspace = true

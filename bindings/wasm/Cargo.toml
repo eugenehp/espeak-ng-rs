@@ -1,0 +1,29 @@
+[package]
+name         = "espeak-ng-wasm"
+description  = "WebAssembly (wasm-bindgen) bindings for espeak-ng-rs, the pure-Rust eSpeak NG"
+version.workspace    = true
+edition.workspace    = true
+license.workspace    = true
+authors.workspace    = true
+repository.workspace = true
+publish      = false
+readme       = "README.md"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Off by default: every language's data makes a ~30 MB module. The page
+# supplies the files it needs with `addDataFile` instead.
+default      = []
+bundled-data = ["espeak-ng/bundled-data"]
+
+[dependencies]
+espeak-ng.workspace = true
+wasm-bindgen = "0.2.130"
+js-sys       = "0.3"
+
+# Current Rust targets wasm with bulk memory, sign extension and non-trapping
+# float-to-int on; wasm-opt has to be told it may keep them.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-sign-ext", "--enable-nontrapping-float-to-int", "--enable-mutable-globals"]

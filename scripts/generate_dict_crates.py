@@ -80,21 +80,122 @@ CARGO_DEPS_BEGIN = "# BEGIN generated per-language dependencies"
 CARGO_DEPS_END = "# END generated per-language dependencies"
 
 
+def workspace_version() -> str:
+    """The library's version: what a new data crate starts at."""
+    for line in ROOT_CARGO_TOML.read_text(encoding="utf-8").splitlines():
+        if line.startswith("version"):
+            return line.split('"')[1]
+    raise SystemExit("no version in Cargo.toml")
+
+
+def crate_version(crate_name: str) -> str:
+    """A data crate's own version. Data crates are versioned by their content:
+    an existing crate keeps its version (`publish.sh reuse` points an unchanged
+    one back at its published release), and a new one starts at the library's."""
+    manifest = TARGET_ROOT / crate_name / "Cargo.toml"
+    if manifest.exists():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            if line.startswith("version"):
+                return line.split('"')[1]
+    return workspace_version()
+
+
 def cargo_toml(crate_name: str, dict_name: str, lang: str) -> str:
     return f"""[package]
 name        = \"{crate_name}\"
-version     = \"0.3.0\"
+version     = \"{crate_version(crate_name)}\"
 edition     = \"2021\"
 description = \"eSpeak NG dictionary data for {dict_name}\"
 license     = \"GPL-3.0-or-later\"
+authors     = [\"Eugene Hauptmann\"]
+repository  = \"https://github.com/eugenehp/espeak-ng-rs\"
+homepage    = \"https://github.com/eugenehp/espeak-ng-rs\"
+readme      = \"README.md\"
+
 keywords    = [\"espeak\", \"tts\", \"{lang}\", \"dictionary\", \"data\"]
 categories  = [\"multimedia::audio\", \"accessibility\"]
 
 include = [
     \"build.rs\",
     \"src/**\",
+    \"README.md\",
     \"data/{dict_name}\",
 ]
+"""
+
+
+def language_names() -> dict[str, str]:
+    """Each dictionary's language name, from the voice that reads it: a voice
+    whose language is the dictionary's stem, else one with a `dictionary` line
+    naming it, else one whose file is named after it."""
+    by_lang: dict[str, str] = {}
+    by_dict: dict[str, str] = {}
+    by_file: dict[str, str] = {}
+    for path in sorted((SOURCE_DATA_DIR / "lang").rglob("*")):
+        if not path.is_file():
+            continue
+        name = language = dictionary = ""
+        for line in path.read_text(encoding="latin-1").splitlines():
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            if parts[0] == "name" and not name:
+                name = " ".join(parts[1:])
+            elif parts[0] == "language" and not language:
+                language = parts[1]
+            elif parts[0] == "dictionary" and not dictionary:
+                dictionary = parts[1]
+        if not name:
+            continue
+        by_lang.setdefault(language, name)
+        if dictionary:
+            by_dict.setdefault(dictionary, name)
+        by_file.setdefault(path.name.lower(), name)
+    names: dict[str, str] = {}
+    for stem in {p.name.removesuffix("_dict") for p in SOURCE_DATA_DIR.glob("*_dict")}:
+        names[stem] = by_lang.get(stem) or by_dict.get(stem) or by_file.get(stem) or stem
+    return names
+
+
+def readme_md(crate_name: str, dict_name: str, lang: str, language: str, size: int) -> str:
+    ident = crate_name.replace("-", "_")
+    return f"""# {crate_name}
+
+The eSpeak NG pronunciation dictionary for **{language}** (`{dict_name}`,
+{size / 1024:,.0f} KiB), embedded at compile time, for
+[espeak-ng-rs](https://github.com/eugenehp/espeak-ng-rs) — eSpeak NG
+text-to-speech in pure Rust.
+
+It holds the data only. Most programs get it through the main crate's
+`bundled-data-{lang}` feature instead of depending on it directly:
+
+```toml
+[dependencies]
+espeak-ng = {{ version = "0.4", features = ["bundled-data-{lang}"] }}
+```
+
+```rust
+let dir = std::env::temp_dir().join("espeak-ng-data");
+espeak_ng::install_bundled_languages(&dir, &["{lang}"])?;
+let engine = espeak_ng::EspeakNg::with_data_dir("{lang}", &dir)?;
+```
+
+Used on its own, alongside `espeak-ng-data-phonemes` (the phoneme tables
+and voice definitions every language needs), it writes its file into a data
+directory, or hands over its bytes to serve from memory:
+
+```rust
+{ident}::install(std::path::Path::new("/tmp/espeak-ng-data"))?;
+
+for (path, bytes) in {ident}::ALL_FILES {{
+    // e.g. espeak_ng::vfs::add_file(format!("/espeak-ng-data/{{path}}"), *bytes);
+}}
+```
+
+## License
+
+GPL-3.0-or-later: this is eSpeak NG's data, under eSpeak NG's license. The
+espeak-ng-rs library that reads it is MIT OR Apache-2.0.
 """
 
 
@@ -170,7 +271,7 @@ def generate_root_dependency_block(langs: list[str]) -> str:
             continue
         dep_name = root_dependency_name(lang)
         lines.append(
-            f'{dep_name} = {{ version = "0.3.0", path = "data-crates/{dep_name}", optional = true }}'
+            f'{dep_name} = {{ version = "{crate_version(dep_name)}", path = "data-crates/{dep_name}", optional = true }}'
         )
     return "\n".join(lines)
 
@@ -294,6 +395,7 @@ def main() -> None:
 
     generated = 0
     updated = 0
+    names = language_names()
 
     for dict_path in dict_files:
         lang = dict_path.name.removesuffix("_dict")
@@ -312,6 +414,9 @@ def main() -> None:
             crate_dir / "Cargo.toml": cargo_toml(crate_name, dict_path.name, lang),
             crate_dir / "build.rs": BUILD_RS,
             src_dir / "lib.rs": lib_rs(crate_name, dict_path.name),
+            crate_dir / "README.md": readme_md(
+                crate_name, dict_path.name, lang, names.get(lang, lang), dict_path.stat().st_size
+            ),
         }
 
         created_here = False

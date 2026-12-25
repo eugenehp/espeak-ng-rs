@@ -91,6 +91,7 @@ pub mod synthesize;
 #[cfg(feature = "tokio-runtime")]
 pub mod tokio_synth;
 pub mod translate;
+pub mod vfs;
 pub mod voices;
 
 pub use translate::ipa_table;
@@ -203,14 +204,17 @@ pub use translate::{PhonemeCode, Translator, WordPhonemes};
 /// Re-exported from [`synthesize`] for convenience.
 pub use synthesize::{PcmBuffer, Synthesizer, VoiceParams};
 
+/// Voice presets, applied with [`EspeakNg::apply_preset`].
+pub use synthesize::presets::{Preset, PresetSettings};
+
 pub use soundicon::{SoundIcon, SoundIconTable};
 
 /// Main TTS engine — drop-in replacement for the C library session.
 ///
 /// Re-exported from [`engine`] for convenience.
 pub use engine::{
-    Builder, EspeakNg, EventKind, Gender, OutputMode, Parameter, SynthEvent, TextToPhonemesOptions,
-    VoiceSpec, VoiceSpecBuilder, WordEvent,
+    Builder, EspeakNg, EventKind, Gender, OutputMode, Parameter, PhonemeFormat, SynthEvent,
+    TextToPhonemesOptions, VoiceSpec, VoiceSpecBuilder, WordEvent,
 };
 
 // ---------------------------------------------------------------------------

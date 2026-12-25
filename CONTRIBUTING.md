@@ -205,9 +205,17 @@ Releases are published by the maintainer. The process is described in
 
 ## License
 
-espeak-ng-rs is licensed under the [GNU General Public License v3.0 or later](LICENSE).
-By submitting a contribution, you agree that it is licensed under the same terms.
+The `espeak-ng` crate is licensed under either of the
+[Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT),
+at your option. Unless you explicitly state otherwise, any contribution
+intentionally submitted for inclusion in it, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms or
+conditions.
 
 Contributions must be your own work, or work you have the right to submit under
-GPL-3.0-or-later. Code ported from eSpeak NG must be a rewrite, not copied C
+those terms. Code ported from eSpeak NG must be a rewrite, not copied C
 source.
+
+The eSpeak NG data in `espeak-ng-data/` and the `espeak-ng-data-*` crates is
+eSpeak NG's, under [GPL-3.0-or-later](LICENSE-GPL); changes to it are
+contributed under that license.

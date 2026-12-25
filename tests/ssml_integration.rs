@@ -22,7 +22,6 @@ fn assert_markup_eq_plain(t: &Translator, markup: &str, plain: &str) {
     assert_eq!(got, want, "\n  markup: {markup:?}\n   plain: {plain:?}");
 }
 
-
 #[test]
 fn entities_are_decoded() {
     let Some(t) = en() else {
@@ -34,8 +33,6 @@ fn entities_are_decoded() {
     assert_markup_eq_plain(&t, "x &#x41; y", "x A y");
     assert_markup_eq_plain(&t, "3 &lt; 5", "3 < 5");
 }
-
-
 
 #[test]
 fn voice_name_resolves_in_ssml() {
@@ -60,7 +57,6 @@ fn voice_name_resolves_in_ssml() {
         .unwrap();
     assert_eq!(fallback.trim(), t.text_to_ipa("hello").unwrap());
 }
-
 
 #[test]
 fn phoneme_ph_matches_inline_phonemes() {
@@ -212,19 +208,46 @@ fn ssml_reads_as_c() {
         ("x <foo bar='1'>y</foo> z", "ˈɛks wˈaɪ zˈɛd"),
         ("<speak>hello world</speak>", "həlˈəʊ wˈɜːld\n"),
         ("<say-as interpret-as=\"digits\">42</say-as>", "fˈɔːti tˈuː"),
-        ("<say-as interpret-as=\"cardinal\">42</say-as>", "fˈɔːti tˈuː"),
+        (
+            "<say-as interpret-as=\"cardinal\">42</say-as>",
+            "fˈɔːti tˈuː",
+        ),
         ("<say-as interpret-as=\"ordinal\">3</say-as>", "θɹˈiː"),
-        ("the <say-as interpret-as=\"ordinal\">3</say-as> item", "ðə θɹˈiː ˈaɪtəm"),
-        ("<say-as interpret-as=\"date\">2024-01-15</say-as>", "tˈuː θˈaʊzənd ən twˈɛnti fˈɔː dˈaʃ zˈiəɹəʊ wˈɒn dˈaʃ fˈɪftiːn"),
-        ("<say-as interpret-as=\"time\">14:30</say-as>", "fˈɔːtiːn θˈɜːti"),
-        ("x <say-as interpret-as=\"characters\">abc</say-as> y", "ˈɛks ˌeɪbˌiːsˈiː wˈaɪ"),
-        ("x <say-as interpret-as=\"tts:char\">ab</say-as> y", "ˈɛks ˌeɪbˈiː wˈaɪ"),
-        ("x <say-as interpret-as=\"telephone\">555-1234</say-as> y", "ˈɛks fˈaɪvfˈaɪvfˈaɪv dˈaʃ wˈɒntˈuːθɹˈiːfˈɔː wˈaɪ"),
-        ("x <say-as interpret-as=\"tts:key\">a</say-as> y", "ˈɛks ˈeɪ wˈaɪ"),
+        (
+            "the <say-as interpret-as=\"ordinal\">3</say-as> item",
+            "ðə θɹˈiː ˈaɪtəm",
+        ),
+        (
+            "<say-as interpret-as=\"date\">2024-01-15</say-as>",
+            "tˈuː θˈaʊzənd ən twˈɛnti fˈɔː dˈaʃ zˈiəɹəʊ wˈɒn dˈaʃ fˈɪftiːn",
+        ),
+        (
+            "<say-as interpret-as=\"time\">14:30</say-as>",
+            "fˈɔːtiːn θˈɜːti",
+        ),
+        (
+            "x <say-as interpret-as=\"characters\">abc</say-as> y",
+            "ˈɛks ˌeɪbˌiːsˈiː wˈaɪ",
+        ),
+        (
+            "x <say-as interpret-as=\"tts:char\">ab</say-as> y",
+            "ˈɛks ˌeɪbˈiː wˈaɪ",
+        ),
+        (
+            "x <say-as interpret-as=\"telephone\">555-1234</say-as> y",
+            "ˈɛks fˈaɪvfˈaɪvfˈaɪv dˈaʃ wˈɒntˈuːθɹˈiːfˈɔː wˈaɪ",
+        ),
+        (
+            "x <say-as interpret-as=\"tts:key\">a</say-as> y",
+            "ˈɛks ˈeɪ wˈaɪ",
+        ),
         ("one <emphasis>two</emphasis> three", "wˌɒn tˈuː θɹˈiː"),
         ("one <break/> two", "wˌɒn\ntˈuː"),
         ("a <break strength=\"weak\"/> b c d", "ɐ bˈiː sˈiː dˈiː"),
-        ("<speak>one <voice name=\"de\">eins</voice> two</speak>", "wˌɒn\nˈaɪns\ntˈuː\n"),
+        (
+            "<speak>one <voice name=\"de\">eins</voice> two</speak>",
+            "wˌɒn\nˈaɪns\ntˈuː\n",
+        ),
         ("<speak><p>one</p></speak>", "\nwˈɒn\n\n"),
     ] {
         assert_eq!(t.text_to_ipa_ssml(markup).unwrap(), want, "{markup:?}");

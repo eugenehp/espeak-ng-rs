@@ -83,7 +83,10 @@ fn say_as_values_c_does_not_know_read_as_written_in_audio() {
         .0;
     let plain_ordinal = e.synth("3").unwrap().0;
     let plain_date = e.synth("2024-01-15").unwrap().0;
-    assert_eq!(ordinal, plain_ordinal, "ordinal say-as reads the number as written");
+    assert_eq!(
+        ordinal, plain_ordinal,
+        "ordinal say-as reads the number as written"
+    );
     assert_eq!(date, plain_date, "date say-as reads the date as written");
 }
 

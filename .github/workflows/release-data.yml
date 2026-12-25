@@ -1,0 +1,55 @@
+name: Release data
+
+# Attaches the eSpeak NG data to a GitHub release (see scripts/package-data.sh):
+# the full and core archives, each dictionary, manifest.json, SHA256SUMS and
+# the get-espeak-ng-data scripts. Runs when a release is published; run it by
+# hand to add or refresh the assets of an existing release.
+#
+# The data comes from the release's tag; the packaging scripts come from the
+# default branch, so a fix to them also repairs releases tagged before it.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach the data to, e.g. v0.4.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout the release
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Use the packaging scripts from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          git checkout "origin/$DEFAULT_BRANCH" -- \
+            scripts/package-data.sh scripts/get-espeak-ng-data.sh scripts/get-espeak-ng-data.ps1
+          chmod +x scripts/package-data.sh scripts/get-espeak-ng-data.sh
+
+      - name: Package the data
+        run: ./scripts/package-data.sh "$RUNNER_TEMP/dist"
+
+      - name: Check the download script against the packaged files
+        run: |
+          sh scripts/get-espeak-ng-data.sh --base-url "file://$RUNNER_TEMP/dist" --dest "$RUNNER_TEMP/full"
+          sh scripts/get-espeak-ng-data.sh --base-url "file://$RUNNER_TEMP/dist" --dest "$RUNNER_TEMP/some" --lang en,de
+          diff -r espeak-ng-data "$RUNNER_TEMP/full"
+          test -f "$RUNNER_TEMP/some/de_dict" && test ! -f "$RUNNER_TEMP/some/fr_dict"
+
+      - name: Upload to the release
+        run: gh release upload "$TAG" "$RUNNER_TEMP"/dist/* --clobber --repo "$GITHUB_REPOSITORY"

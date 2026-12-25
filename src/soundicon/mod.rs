@@ -171,7 +171,7 @@ impl SoundIconTable {
             .clone()
             .ok_or_else(|| Error::InvalidData("soundicon has no filename".into()))?;
         let full = resolve_path(&fname, base_dir);
-        let bytes = std::fs::read(&full).map_err(Error::Io)?;
+        let bytes = crate::vfs::read(&full).map_err(Error::Io)?;
         let samples = decode_wav_mono16(&bytes, self.sample_rate)?;
         if samples.is_empty() {
             return Err(Error::InvalidData(format!(

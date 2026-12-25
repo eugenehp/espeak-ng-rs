@@ -1,0 +1,36 @@
+# Build output of every binding; the sources and lockfiles stay tracked.
+/target/
+/c/smoke
+
+# Python (maturin develop drops the extension next to the package)
+/python/python/espeak_ng/*.so
+/python/python/espeak_ng/*.pyd
+__pycache__/
+.venv/
+.pytest_cache/
+
+# Node.js
+/node/*.node
+/node/node_modules/
+
+# WebAssembly (wasm-pack)
+/wasm/pkg/
+/wasm/pkg-*/
+
+# .NET
+bin/
+obj/
+
+# Swift
+/swift/.build/
+/swift/.swiftpm/
+
+# Java / Kotlin (Gradle)
+.gradle/
+/java/build/
+/kotlin/build/
+.kotlin/
+
+# Zig
+.zig-cache/
+zig-out/

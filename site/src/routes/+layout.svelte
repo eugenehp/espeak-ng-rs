@@ -42,8 +42,10 @@
 <footer>
 	<p>
 		espeak-ng-rs is free software under the
-		<a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a>, like
-		<a href="https://github.com/espeak-ng/espeak-ng">eSpeak NG</a>, whose data it reads.
+		<a href="{repoUrl}/blob/main/LICENSE-MIT">MIT</a> or
+		<a href="{repoUrl}/blob/main/LICENSE-APACHE">Apache-2.0</a> license; the
+		<a href="https://github.com/espeak-ng/espeak-ng">eSpeak NG</a> data it reads keeps its
+		<a href="https://www.gnu.org/licenses/gpl-3.0.html">GPL-3.0-or-later</a> license.
 	</p>
 	<p>
 		<a href={repoUrl}>GitHub</a> · <a href={docsUrl}>API docs</a> · <a href={crateUrl}>crates.io</a> ·

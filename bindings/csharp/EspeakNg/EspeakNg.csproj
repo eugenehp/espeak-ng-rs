@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>EspeakNg</RootNamespace>
+    <PackageId>EspeakNg.Rs</PackageId>
+    <Version>0.4.0</Version>
+    <Authors>Eugene Hauptmann</Authors>
+    <Description>eSpeak NG text-to-speech in pure Rust: text to IPA and 16-bit PCM, every language bundled.</Description>
+    <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/eugenehp/espeak-ng-rs</RepositoryUrl>
+    <PackageTags>tts;text-to-speech;espeak;ipa;phonemes</PackageTags>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- The native library goes in runtimes/<rid>/native/ of the package; put the
+       per-platform builds of libespeak_ng_rs there before `dotnet pack`. -->
+  <ItemGroup>
+    <None Include="runtimes/**/*" Pack="true" PackagePath="runtimes/" Condition="Exists('runtimes')" />
+  </ItemGroup>
+
+</Project>
